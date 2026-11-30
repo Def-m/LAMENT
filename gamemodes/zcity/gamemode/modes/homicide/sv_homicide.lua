@@ -1041,6 +1041,12 @@ function MODE:Intermission()
 	self.PoliceSpawned = false
 	self.PoliceAllowed = self.Types[self.Type].PoliceAllowed
 
+	if self.PoliceAllowed then
+		self:SetBackupTimer(self.Type == "soe" and "SWAT" or "POLICE", self.saved.PoliceTime)
+	else
+		self:ClearBackupTimer()
+	end
+
 	for k, ply in player.Iterator() do
 		if(MODE.ShouldStartRoleRound())then
 			net.Start("HMCD_RoundStart")	--; TODO Structure description
@@ -1209,6 +1215,16 @@ function MODE:GetActivePlayers()
 end
 
 
+-- LAMENT: networked backup countdown shown on the spectator screen
+function MODE:SetBackupTimer(label, endTime)
+	SetGlobalString("HMCD_BackupLabel", label or "")
+	SetGlobalFloat("HMCD_BackupTime", endTime or 0)
+end
+
+function MODE:ClearBackupTimer()
+	self:SetBackupTimer("", 0)
+end
+
 MODE.deadPoliceCount = MODE.deadPoliceCount or 0
 MODE.swatDeployed = MODE.swatDeployed or false
 MODE.spawnedPoliceCount = MODE.spawnedPoliceCount or 0
@@ -1229,6 +1245,7 @@ function MODE:RoundThink()
 	
 			if spawned > 0 then
 				self.PoliceSpawned = true
+				self:ClearBackupTimer()
 				PrintMessage(HUD_PRINTTALK, "Police have arrived.")
 				EmitSound("snd_jack_hmcd_policesiren.wav", vector_origin, 0, CHAN_AUTO, 1, 125, 0, 100)
 			end
@@ -1241,6 +1258,7 @@ function MODE:RoundThink()
 		
 		self.swatDeployed = true
 		local currentType = self.Type 
+		self:SetBackupTimer("SWAT", CurTime() + 60)
 		
 		timer.Create("HMCDSpawnSWAT", 60, 1, function()
 			if zb.ROUND_STATE ~= 1 or not MODE or MODE.Type ~= currentType then return end 
@@ -1251,6 +1269,7 @@ function MODE:RoundThink()
 			local count = math.min(#available, 5)
 	
 			if count > 0 then
+				MODE:ClearBackupTimer()
 				PrintMessage(HUD_PRINTTALK, "SWAT team incoming!")
 				EmitSound("snd_jack_hmcd_heli2.mp3", vector_origin, 0, CHAN_AUTO, 1, 125, 0, 100)
 				MODE:SpawnForce("swat", count)
@@ -1266,6 +1285,7 @@ function MODE:RoundThink()
 			local spawned = self:SpawnForce("swat", count)
 			if spawned > 0 then
 				self.PoliceSpawned = true
+				self:ClearBackupTimer()
 				PrintMessage(HUD_PRINTTALK, self.Types[self.Type].PoliceText or "SWAT have arrived.")
 				EmitSound(self.Types[self.Type].PoliceSound or "snd_jack_hmcd_heli2.mp3", vector_origin, 0, CHAN_AUTO, 1, 125, 0, 100)
 			end
@@ -1583,6 +1603,7 @@ function MODE:EndRound()
 	self.swatDeployed = false
 	self.spawnedPoliceCount = 0
 	self.roundStartType = nil
+	self:ClearBackupTimer()
 
 	local traitors, gunners = {}, {}
 	local players_alive = 0

@@ -292,7 +292,7 @@ if CLIENT then
         end
         
         local allowedModes = {
-            ["tdm"] = true,
+            ["vip"] = true,
             ["cstrike"] = true,
             ["hmcd"] = true,
             ["standard"] = true,

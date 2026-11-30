@@ -716,6 +716,30 @@ local function GetSortedIdsByCost(sourceTable)
     return ids
 end
 
+-- LAMENT: VIP Escort loadouts. The items, costs and rules live in the mode (modes/vip/sh_vip.lua)
+-- so the server checks loadouts against exactly what this menu shows.
+do
+    local vipMode = zb and zb.modes and zb.modes.vip
+    if vipMode and vipMode.LoadoutRoles then
+        for roleKey, def in pairs(vipMode.LoadoutRoles) do
+            RoleConfigs["vip_" .. roleKey] = {
+                title = "VIP ESCORT " .. def.title,
+                buttonTitle = def.title,
+                maxPoints = def.maxPoints,
+                convar = def.convar,
+                saveFile = "lament_vip_" .. roleKey .. "_loadout.txt",
+                presetFile = "lament_vip_" .. roleKey .. "_presets.txt",
+                items = table.Copy(def.items),
+                addons = table.Copy(def.addons),
+                addonOrder = vipMode.GetLoadoutAddonOrder(def),
+                exclusions = vipMode.GetLoadoutExclusions(def),
+                defaultPresets = table.Copy(def.presets or {}),
+                defaultLoadout = table.Copy(def.default),
+            }
+        end
+    end
+end
+
 for _, config in pairs(RoleConfigs) do
     config.itemOrder = GetSortedIdsByCost(config.items)
     config.skillsetOrder = GetSortedIdsByCost(config.skillsets)
@@ -1005,7 +1029,11 @@ local function OpenRoleEditor(parentPanel, roleId, returnPanel, selectedVariant)
     local config = RoleConfigs[roleId]
     local state = RoleState[roleId]
 	local isHero = roleId == "hero" or roleId == "hero_soe"
-	local variantOptions = isHero and {
+	local isVIP = string.StartWith(roleId, "vip_")
+	local variantOptions = isVIP and {
+		{ id = "defender", name = "Defender", roleId = "vip_defender" },
+		{ id = "attacker", name = "Attacker", roleId = "vip_attacker" },
+	} or isHero and {
 		{ id = "standard", name = "Standard", roleId = "hero" },
 		{ id = "soe", name = "State of Emergency", roleId = "hero_soe" },
 	} or {
@@ -1014,7 +1042,8 @@ local function OpenRoleEditor(parentPanel, roleId, returnPanel, selectedVariant)
 		{ id = "soe", name = "State of Emergency", roleId = "traitor_soe" },
 	}
 	selectedVariant = selectedVariant or (
-		(roleId == "hero_soe" or roleId == "traitor_soe") and "soe"
+		isVIP and string.sub(roleId, 5)
+		or (roleId == "hero_soe" or roleId == "traitor_soe") and "soe"
 		or roleId == "traitor_improvision" and "improvision"
 		or "standard"
 	)
@@ -1887,7 +1916,7 @@ local function OpenRoleEditor(parentPanel, roleId, returnPanel, selectedVariant)
                     local classCategory = string.lower((swep and swep.Category) or "")
                     if isTraitorLoadout and classCategory:find("melee", 1, true) then
                         category = "MELEE"
-                    elseif id == "weapon_vpo136" or id == "weapon_hg_crossbow" or id == "weapon_hg_bow" or classCategory:find("shotgun", 1, true) or classCategory:find("rifle", 1, true)
+                    elseif (config.items[id].group == "primary") or id == "weapon_vpo136" or id == "weapon_hg_crossbow" or id == "weapon_hg_bow" or classCategory:find("shotgun", 1, true) or classCategory:find("rifle", 1, true)
                         or classCategory:find("sniper", 1, true) or classCategory:find("machine", 1, true)
                         or classCategory:find("smg", 1, true) or classCategory:find("heavy", 1, true) then
                         category = "HEAVY WEAPONS"
@@ -2914,7 +2943,13 @@ function hg.DrawLoadoutMenu(parentPanel)
     local cardW = (totalW - gap) * 0.5
     local cardH = ScrH() * 0.55
 	AddModeCard(parentPanel, x, y, cardW, cardH, "HOMICIDE", "2 LOADOUTS", "Judge and Executioner", "left", function() OpenHomicideMenu(parentPanel) end)
-	AddModeCard(parentPanel, x + cardW + gap, y, cardW, cardH, "ARENA", "50 META WEIGHT", "Weapons, armor, medical", "right", function() OpenArenaEditor(parentPanel) end)
+	AddModeCard(parentPanel, x + cardW + gap, y, cardW, cardH, "VIP ESCORT", "2 LOADOUTS", "Defender and Attacker", "right", function()
+		if RoleConfigs.vip_defender then
+			OpenRoleEditor(parentPanel, "vip_defender", parentPanel, "defender")
+		else
+			surface.PlaySound("buttons/button10.wav")
+		end
+	end)
 
     LoadoutFooter(parentPanel, "<- RETURN", function() CloseToMainMenu(parentPanel) end)
 end

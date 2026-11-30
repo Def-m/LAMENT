@@ -1013,3 +1013,69 @@ end)
 --//
 
 --CreateEndMenu()
+
+-- LAMENT: police / SWAT arrival countdown on the spectator screen
+local backup_col_red = Color(255, 60, 60)
+local backup_col_blue = Color(70, 120, 255)
+local backup_col_dim = Color(200, 200, 200)
+local backup_col_outline = Color(0, 0, 0, 200)
+
+surface.CreateFont("HMCD_BackupLabel", {
+	font = (isfunction(font) and font()) or "Bahnschrift",
+	size = ScreenScale(11),
+	weight = 500,
+	antialias = true
+})
+
+surface.CreateFont("HMCD_BackupTime", {
+	font = (isfunction(font) and font()) or "Bahnschrift",
+	size = ScreenScale(26),
+	weight = 500,
+	antialias = true
+})
+
+local backup_phrases = {
+	POLICE = "THE POLICE ARRIVES IN",
+	SWAT = "THE SWAT TEAM ARRIVES IN",
+}
+
+hook.Add("HUDPaint", "HMCD_SpectatorBackupTimer", function()
+	local lply = LocalPlayer()
+	if not IsValid(lply) then return end
+	if lply:Alive() and lply:Team() ~= TEAM_SPECTATOR then return end
+	if zb.ROUND_STATE ~= 1 then return end
+
+	local round = CurrentRound and CurrentRound()
+	if not round or round.name ~= "hmcd" then return end
+
+	local endTime = GetGlobalFloat("HMCD_BackupTime", 0)
+	local label = GetGlobalString("HMCD_BackupLabel", "")
+	if endTime <= 0 or label == "" then return end
+
+	local remaining = math.max(endTime - CurTime(), 0)
+	local x, y = ScrW() * 0.5, ScreenScale(8)
+
+	-- flash red/blue like sirens in the last 10 seconds
+	local col = color_white
+	if remaining <= 10 then
+		col = (math.floor(CurTime() * 3) % 2 == 0) and backup_col_red or backup_col_blue
+	end
+
+	local timeText
+	local arriving = remaining <= 3
+	if arriving then
+		timeText = "ARRIVING"
+	else
+		local secs = math.floor(remaining)
+		local ms = math.floor((remaining - secs) * 100)
+		timeText = string.format("%d:%02d.%02d", math.floor(secs / 60), secs % 60, ms)
+	end
+
+	local phrase = backup_phrases[label] or ("THE " .. label .. " ARRIVES IN")
+	if arriving then
+		phrase = label == "SWAT" and "THE SWAT TEAM IS" or "THE POLICE ARE"
+	end
+
+	draw.SimpleTextOutlined(phrase, "HMCD_BackupLabel", x, y, backup_col_dim, TEXT_ALIGN_CENTER, TEXT_ALIGN_TOP, 1, backup_col_outline)
+	draw.SimpleTextOutlined(timeText, "HMCD_BackupTime", x, y + ScreenScale(11), col, TEXT_ALIGN_CENTER, TEXT_ALIGN_TOP, 2, backup_col_outline)
+end)
