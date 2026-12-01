@@ -1,5 +1,5 @@
 local SUMMARY_MAX = 3
-local SUMMARY_CLEAR_DELAY = 4
+local SUMMARY_CLEAR_DELAY = 9.2 -- ROUND CLEAR screen (8s) + the black cut (1.2s); the clear screen triggers it exactly
 local SUMMARY_LIFETIME = 16
 local SUMMARY_POST_ROUND = SUMMARY_CLEAR_DELAY + 10.75
 local SUMMARY_MEDAL_XP = 10
@@ -1443,7 +1443,14 @@ local RS_CARD_BAND_H = 0.27 -- height of the gradient band the MVPs stand on
 local RS_CARD_BOTTOM = 0.02 -- gap under the bands
 local RS_CARD_FEET_SINK = 0.6 -- how far down into the band the feet stand (0 = top edge of the band)
 local RS_BAND_REACH = 1.75 -- how high the gradient reaches, as a multiple of the band height
-local RS_BAND_FADE_PIECES = 6 -- how finely the band's eased top fade is built (more = smoother curve)
+-- smooth fade for the MVP band: solid at the bottom, fading out at the top with the same (1 - d^2)^2
+-- falloff as the role reveal glow
+-- (materials/lament/mvp_band_fade.png, in the content addon)
+local RS_BandFadeMat
+if CLIENT then
+	local m = Material("lament/mvp_band_fade.png", "smooth")
+	if m and not m:IsError() then RS_BandFadeMat = m end
+end
 local RS_CARD_EDGE_FADE = 0.22 -- how much of each side of a band fades out / blends into its neighbour
 
 local function BuildCard(parent, data, slot)
@@ -1613,6 +1620,12 @@ local function BuildCard(parent, data, slot)
 	card.RSInfoWrap = infoWrap
 
 	return card, w, h
+end
+
+-- true while the round summary (round clear wait, traitor reveal, MVPs) is up
+-- (used by autorun/client/cl_lament_screenmute.lua to keep the world quiet)
+function hg.RoundSummaryIsActive()
+	return IsValid(RS_Container) or timer.Exists("rem_roundsummary_show")
 end
 
 local function CloseSummary()
@@ -1832,24 +1845,9 @@ local function RS_BuildBandStrip(container, bySlot, mainX, mainW, startTime)
 		local step = 4
 		local si = 1
 
-		-- one continuous gradient that eases out at the top (no hard top edge, no bands): the height is
-		-- split into a few pieces and each piece shows the part of the texture's ramp that continues
-		-- exactly where the piece below left off, following the curve 1 - smoothstep(d)
-		local pieces = {}
-		local n = RS_BAND_FADE_PIECES
-		local function fade(d) return 1 - d * d * (3 - 2 * d) end
-		local prevY = bh
-		for pi = 1, n do
-			local dLo, dHi = (pi - 1) / n, pi / n -- distance up from the bottom, 0..1
-			local aLo, aHi = fade(dLo), fade(dHi)
-			local yTop = bh - math.floor(texH * dHi + 0.5)
-			local ph = prevY - yTop
-			if ph > 0 and aLo > 0 then
-				pieces[#pieces + 1] = { y = yTop, h = ph, v0 = aHi / aLo, m = aLo }
-			end
-			prevY = yTop
-		end
-		surface.SetMaterial(RS_GradD)
+		-- one smooth gradient: a texture that eases out to nothing at the top (falls back to the plain
+		-- gradient if the texture isn't installed)
+		surface.SetMaterial(RS_BandFadeMat or RS_GradD)
 		for sx = 0, bw - 1, step do
 			local xc = sx + step / 2
 			while segs[si + 1] and xc >= segs[si].x1 do si = si + 1 end
@@ -1874,12 +1872,10 @@ local function RS_BuildBandStrip(container, bySlot, mainX, mainW, startTime)
 			end
 			if k > 0 then
 				local w2 = math.min(step, bw - sx)
-				for _, pc in ipairs(pieces) do
-					surface.SetDrawColor(0, 0, 0, darkA * k * pc.m) -- soft dark backdrop so the text stays readable
-					surface.DrawTexturedRectUV(sx, pc.y, w2, pc.h, 0, pc.v0, 1, 1)
-					surface.SetDrawColor(r, g, b, colA * k * pc.m) -- award color, gently pulsing
-					surface.DrawTexturedRectUV(sx, pc.y, w2, pc.h, 0, pc.v0, 1, 1)
-				end
+				surface.SetDrawColor(0, 0, 0, darkA * k) -- soft dark backdrop so the text stays readable
+				surface.DrawTexturedRect(sx, top, w2, texH)
+				surface.SetDrawColor(r, g, b, colA * k) -- award color, gently pulsing
+				surface.DrawTexturedRect(sx, top, w2, texH)
 			end
 		end
 
@@ -1904,6 +1900,7 @@ local function RS_BuildBandStrip(container, bySlot, mainX, mainW, startTime)
 	return strip
 end
 
+local RS_FromClearCut
 local function ShowSummary(featured, winnerTeam, traitors)
 	RS_Lamp.Built = false -- redraw the lamp gradients for each summary (render targets can lose their contents)
 	if IsRTVActive() then return end
@@ -1934,6 +1931,7 @@ local function ShowSummary(featured, winnerTeam, traitors)
 	container.Cards = {}
 	container.OnRemove = function() gui.EnableScreenClicker(false) end
 	RS_Container = container
+	hg.RoundSummaryShownSys = SysTime() -- the ROUND CLEAR screen's VHS cut runs until this has faded in
 	container:MakePopup()
 	container.StartTime = CurTime()
 	container.CountdownStart = 0
@@ -1948,8 +1946,13 @@ local function ShowSummary(featured, winnerTeam, traitors)
 		surface.SetDrawColor(0, 0, 0, 255)
 		surface.DrawRect(0, 0, w, h)
 	end
-	bg:SetAlpha(0)
-	bg:AlphaTo(255, 0.8, 0)
+	-- coming straight out of the ROUND CLEAR cut the black is already there, so no fade in
+	if RS_FromClearCut then
+		bg:SetAlpha(255)
+	else
+		bg:SetAlpha(0)
+		bg:AlphaTo(255, 0.8, 0)
+	end
 	container.BG = bg
 
 	------------------------------------------------------------------
@@ -2764,10 +2767,18 @@ net.Receive("rem_roundsummary", function()
 	if count == 0 and #traitors == 0 then return end
 	if IsRTVActive() then return end
 
-	timer.Create("rem_roundsummary_show", SUMMARY_CLEAR_DELAY, 1, function()
+	-- shown the instant the ROUND CLEAR screen cuts off (it calls LAMENT_ClearRoundCut).
+	-- the timer is only a backup in case that never happens.
+	local function Show(fromCut)
+		hook.Remove("LAMENT_ClearRoundCut", "rem_roundsummary_show")
+		timer.Remove("rem_roundsummary_show")
 		if IsRTVActive() then return end
+		RS_FromClearCut = fromCut
 		ShowSummary(featured, winnerTeam, traitors)
-	end)
+		RS_FromClearCut = nil
+	end
+	hook.Add("LAMENT_ClearRoundCut", "rem_roundsummary_show", function() Show(true) end)
+	timer.Create("rem_roundsummary_show", SUMMARY_CLEAR_DELAY + 1, 1, function() Show(false) end)
 end)
 
 hook.Add("RoundInfoCalled", "rem_roundsummary_close", function(rnd)

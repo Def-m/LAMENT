@@ -6,9 +6,29 @@ SWEP.Category = "ZCity Medicine"
 SWEP.Spawnable = true
 SWEP.AdminOnly = false
 
-SWEP.WorldModel = "models/cof/weapons/syringe/w_syringe.mdl"
-SWEP.WorldModelReal = "models/cof/weapons/syringe/v_syringe.mdl"
-SWEP.WorldModelExchange = false
+-- model/anims from weapon_eft_injectortg12 (TG-12) (eftshit addon), skin 13
+SWEP.WorldModel = "models/weapons/sweps/eft/injector/w_meds_injector.mdl"
+-- deploy/idle: NMRIH gene therapy draw/idle (defchudimages), with the EFT injector held in the right fist
+-- where the gene therapy injector would be (see InjectorFistPos and SWEP:DrawWorldModel2)
+-- use: EFT injector injection anim (see SWEP:PlayAnim below)
+SWEP.WorldModelReal = "models/weapons/nmrih/items/genetherapy/v_item_genetherapy.mdl"
+SWEP.WorldModelExchange = "models/weapons/sweps/eft/injector/w_meds_injector.mdl"
+SWEP.InjectorUseModel = "models/weapons/sweps/eft/injector/v_meds_injector.mdl"
+SWEP.InjectorIdleModel = "models/weapons/nmrih/items/genetherapy/v_item_genetherapy.mdl"
+SWEP.InjectorPropModel = "models/weapons/sweps/eft/injector/w_meds_injector.mdl"
+-- the injector in the right fist, relative to ValveBiped.Bip01_R_Hand: lined up on the gene therapy injector
+-- in the NMRIH idle, button end out of the thumb side (toward you), needle out of the little-finger side.
+SWEP.InjectorFistPos = Vector(3.404, -1.323, 0.028) -- middle of the fist, on the injector's centre line
+SWEP.InjectorGripAng = Angle(0.01, 2.45, -176.42)
+SWEP.InjectorFistAt = 0.5 -- where the fist holds it, 0 = needle tip .. 1 = button end; lower = more of the button end sticks out
+SWEP.InjectorScale = 0.9 -- 1 = the world model's own size, 1/1.3 = the size in EFT's first-person anims
+-- the prop runs along its local Z, needle tip at 0.21 to button end at 8.17; size changes keep the fist in place
+SWEP.InjectorHoldPos = SWEP.InjectorFistPos - SWEP.InjectorGripAng:Up() * ((0.21 + 7.96 * SWEP.InjectorFistAt) * SWEP.InjectorScale)
+SWEP.weaponPos = SWEP.InjectorHoldPos
+SWEP.weaponAng = SWEP.InjectorGripAng
+SWEP.AnimBlendTime = 0.15
+SWEP.WMSkin = 13
+SWEP.WMSkinV = 13
 
 if CLIENT then
 	SWEP.WepSelectIcon = Material("vgui/icons/ico_nalaxone.png")
@@ -35,10 +55,18 @@ SWEP.healingOther = false
 
 function SWEP:SetupDataTables()
 	self:NetworkVar("Bool", 0, "HealingOther")
+	self:NetworkVar("Float", 0, "InjStart")
 end
 
-SWEP.HoldPos = Vector(2, -1.5, -2)
+SWEP.HoldPos = Vector(2, -1.5, -2) -- EFT use rig
 SWEP.HoldAng = Angle(0, 0, 0)
+SWEP.InjectorIdleHoldPos = Vector(1.5, -1, -0.5) -- NMRIH draw/idle rig, same as the other NMRIH items
+
+-- the NMRIH and EFT rigs sit differently in front of the camera
+function SWEP:GetTPIKHoldPos(holdPos)
+	if self.WorldModelReal == self.InjectorIdleModel then return self.InjectorIdleHoldPos end
+	return holdPos
+end
 
 SWEP.offsetVec = Vector(0, 0, 0)
 SWEP.offsetAng = Angle(0, 0, 0)
@@ -53,33 +81,27 @@ SWEP.modeNames = {
 	[1] = "naloxone"
 }
 
-SWEP.UseSpeed = 3
-SWEP.CallbackTimeAdjust = 0.5
+-- v_meds_injector "use" is ~2.03s native and plays at normal speed, with the needle held in so the
+-- whole injection takes UseSpeed seconds. The button has to be held until the animation ends:
+-- letting go at any point before that cancels it and no dose is given (see Think).
+SWEP.UseSpeed = 2.5
+SWEP.CallbackTimeAdjust = 0
 
 SWEP.AnimList = {
-	["deploy"] = { "deploy", 0.5, false },
-	["use"] = { "use", 3, false, false, function(self)
-		if CLIENT then return end
-		if self:GetHealingOther() and IsValid(self.healbuddy) then
-			self:Heal(self.healbuddy)
-		else
-			self:Heal(self:GetOwner())
-		end
-	end },
-	["idle"] = { "idle", 5, true }
+	["deploy"] = { "Draw", 20 / 30, false }, -- NMRIH gene therapy rig, native speed
+	["use"] = { "use", 3, false }, -- EFT injector rig; dose handled in Think when the animation finishes
+	["idle"] = { "Idle", 401 / 30, true } -- NMRIH gene therapy rig, native speed
 }
 
+-- MedsInjector.* event times before the needle goes in (native speed);
+-- the put-away sound plays when the needle comes out (see Think)
 SWEP.TimedSoundsSelf = {
-	{"weapons/universal/uni_crawl_l_02.wav", 0.3},
-	{"snd_jack_hmcd_needleprick.wav", 0.8},
-	{"cof/weapons/syringe/syringe_insert.wav", 1.0},
-	{"cof/weapons/syringe/syringe_inject.wav", 1.8},
+	{"weapons/eft/injector/item_injector_00_draw.wav", 0.20},
+	{"weapons/eft/injector/item_injector_01_kolpachok.wav", 0.87},
+	{"weapons/eft/injector/item_injector_02_injection.wav", 1.68},
 }
 
-SWEP.TimedSoundsOther = {
-	{"cof/weapons/syringe/syringe_insert.wav", 0.5},
-	{"cof/weapons/syringe/syringe_inject.wav", 1.2},
-}
+SWEP.TimedSoundsOther = SWEP.TimedSoundsSelf
 
 SWEP.modeValuesdef = {
 	[1] = 1,
@@ -90,6 +112,135 @@ SWEP.FallSnd = ""
 
 SWEP.HoldType = "slam"
 
+-- swap the animated model per anim: EFT injector rig for "use", syringe rig + injector prop otherwise
+function SWEP:SetInjectorAnimModel(anim)
+	if anim == "use" then
+		self.WorldModelReal = self.InjectorUseModel
+		self.WorldModelExchange = false
+	else
+		self.WorldModelReal = self.InjectorIdleModel
+		self.WorldModelExchange = self.InjectorPropModel
+	end
+end
+
+-- "use" timing. Cycle points come from the MedsInjector.* events in the sequence:
+-- 0 -> 0.417 draw + cap off, 0.417 -> 0.667 needle in, 0.667 -> 1 put away
+local INJ_NATIVE = 61 / 30
+local INJ_START, INJ_END = 0.417, 0.667
+local INJ_PRE = INJ_START * INJ_NATIVE
+local INJ_NEEDLE = (INJ_END - INJ_START) * INJ_NATIVE
+local INJ_POST = (1 - INJ_END) * INJ_NATIVE
+local INJ_RATE = (INJ_END - INJ_START) / INJ_NEEDLE
+local INJ_PUTAWAY_SND = "weapons/eft/injector/item_injector_03_putaway.wav"
+
+-- returns the "use" cycle at time t, and whether the animation has finished
+function SWEP:GetInjectorCycleAt(t)
+	local start = self:GetInjStart()
+	if start <= 0 then return 0, false end
+
+
+	local elapsed = t - start
+	-- draw + cap off, native speed
+	if elapsed <= INJ_PRE then
+		return INJ_START * math.max(elapsed, 0) / INJ_PRE, false
+	end
+
+	-- needle in, native speed
+	local needleIn = start + INJ_PRE + INJ_NEEDLE
+	if t <= needleIn then
+		return INJ_START + (t - start - INJ_PRE) * INJ_RATE, false
+	end
+
+	-- needle stays in until it's time to put it away (UseSpeed seconds in total)
+	local release = math.max(start + (self.UseSpeed or 2.5) - INJ_POST, needleIn)
+	if t <= release then return INJ_END, false end
+
+	-- put away, native speed
+	local p = (t - release) / INJ_POST
+	if p < 1 then return Lerp(p, INJ_END, 1), false end
+	return 1, true
+end
+
+function SWEP:IsForwardInjecting()
+	return self.anim == "use" and not self.reverseanim and self:GetInjStart() > 0
+end
+
+-- used by the tpik base when drawing (client)
+function SWEP:CustomTiming()
+	if not self:IsForwardInjecting() then return end
+	return (self:GetInjectorCycleAt(CurTime()))
+end
+
+-- keeps the release-to-reverse starting from the cycle actually on screen
+function SWEP:GetCurrentAnimCycle(curTime)
+	curTime = curTime or CurTime()
+	if self:IsForwardInjecting() then
+		return (self:GetInjectorCycleAt(curTime))
+	end
+	return self.BaseClass.GetCurrentAnimCycle(self, curTime)
+end
+
+function SWEP:PlayAnim(anim, ...)
+	self:SetInjectorAnimModel(anim)
+	return self.BaseClass.PlayAnim(self, anim, ...)
+end
+
+if CLIENT then
+	-- ValveBiped.Bip01_R_Hand index per rig model (the rig swaps between the syringe and the EFT injector)
+	local handBones = {}
+	local function RightHandBone(mdl)
+		local idx = handBones[mdl]
+		if idx == nil then
+			local tmp = ClientsideModel(mdl)
+			idx = IsValid(tmp) and tmp:LookupBone("ValveBiped.Bip01_R_Hand") or false
+			if IsValid(tmp) then tmp:Remove() end
+			handBones[mdl] = idx
+		end
+		return idx or nil
+	end
+
+	-- same check the tpik base makes: the animated rig while standing, the ragdoll's hand while faking
+	local function UsesRig(owner)
+		return hg.GetTPIKCharacter(owner) == owner or hg.KeyDown(owner, IN_USE) or owner:GetNetVar("lastFake", 0) > CurTime()
+	end
+
+	-- the base draws the prop at weaponPos/weaponAng from the rig's self.basebone: point that at the right
+	-- hand and hold the injector in the fist at InjectorScale (normal size once it's dropped)
+	function SWEP:DrawWorldModel2(prepareOnly)
+		if self.WorldModelExchange then
+			local owner = self:GetOwner()
+			if IsValid(owner) then
+				self.basebone = UsesRig(owner) and RightHandBone(self.WorldModelReal) or 0
+				self.modelscale = self.InjectorScale
+				self.weaponPos = self.InjectorHoldPos
+				self.weaponAng = self.InjectorGripAng
+			else
+				self.basebone = 0
+				self.modelscale = 1
+			end
+		end
+		return self.BaseClass.DrawWorldModel2(self, prepareOnly)
+	end
+
+	-- injecting someone else: the left hand isn't animated, so the cap disappears as it comes off
+	local INJ_CAP_OFF = 15 / 60 -- cycle where the cap starts sliding off in the EFT "use" anim
+	local capBones = { "bone_item_syringe_cap" }
+	function SWEP:GetHideMeshBones()
+		if self.anim == "use" and self:GetHealingOther() and (self:GetInjectorCycleAt(CurTime())) >= INJ_CAP_OFF then
+			return capBones
+		end
+	end
+
+	function SWEP:DrawPostWorldModel()
+		local prop = self.worldModel2
+		if IsValid(prop) and prop:GetSkin() ~= (self.WMSkin or 0) then
+			prop:SetSkin(self.WMSkin or 0)
+		end
+	end
+end
+
+local hg_healanims = ConVarExists("hg_healanims") and GetConVar("hg_healanims") or CreateConVar("hg_healanims", 0, FCVAR_REPLICATED + FCVAR_ARCHIVE, "Toggle heal/food animations", 0, 1)
+
 function SWEP:CanPrimaryAttack()
 	return true
 end
@@ -99,6 +250,8 @@ function SWEP:InitAdd()
 		[1] = 1
 	}
 end
+
+
 
 function SWEP:Deploy()
 	if self.DeploySounds and #self.DeploySounds > 0 then
@@ -120,6 +273,9 @@ end
 
 function SWEP:Holster()
 	self._deploySndPlayed = false
+	if SERVER then
+		self:SetInjStart(0)
+	end
 	self:SetHealingOther(false)
 	self.setlh = true
 	self._animStarted = false
@@ -202,6 +358,7 @@ function SWEP:Think()
 		if buttonHeld and self.modeValues[1] > 0 then
 			self._animStarted = true
 			if SERVER then
+				self:SetInjStart(curTime)
 				self:PlayAnim("use", self.UseSpeed, false, nil, false)
 			end
 		elseif not buttonHeld then
@@ -211,7 +368,42 @@ function SWEP:Think()
 		end
 	end
 
-	if self.healing and not owner:KeyDown(IN_ATTACK) and not owner:KeyDown(IN_ATTACK2) then
+	local injStart = self:GetInjStart()
+	local buttonDown = owner:KeyDown(IN_ATTACK) or owner:KeyDown(IN_ATTACK2)
+	local needleIn = self.healing and self._animStarted and injStart > 0 and (curTime - injStart) > INJ_PRE
+
+	-- put-away sound when the needle comes out
+	if CLIENT and self:IsForwardInjecting() and self._putawaySndFor ~= injStart then
+		local cycle = self:GetInjectorCycleAt(curTime)
+		if cycle > INJ_END + 0.001 then
+			self._putawaySndFor = injStart
+			owner:EmitSound(INJ_PUTAWAY_SND, 60, math.random(95, 105), 1, CHAN_STATIC)
+		end
+	end
+
+	-- dose lands at the end of the animation
+	if SERVER and needleIn then
+		local _, finished = self:GetInjectorCycleAt(curTime)
+		if finished then
+			self:SetInjStart(0)
+			self._animStarted = false
+			if self:GetHealingOther() and IsValid(self.healbuddy) then
+				self:Heal(self.healbuddy)
+			else
+				self:Heal(owner)
+			end
+			if IsValid(self) and self.healing then
+				self.healing = false
+				self:SetHealingOther(false)
+				self.setlh = true
+				self:PlayAnim("idle")
+			end
+			return
+		end
+	end
+
+	-- let go before the animation ended: cancel (no dose) and reverse back to idle
+	if self.healing and self._animStarted and not buttonDown then
 		self.healing = false
 		self:SetHealingOther(false)
 		self.setlh = true
@@ -219,11 +411,13 @@ function SWEP:Think()
 		self.callback = nil
 		hook.Remove("Think", "AnimCallback" .. self:EntIndex())
 		if SERVER then
-			if self.modeValues[1] > 0 then
+			if self.modeValues[1] > 0 and self.anim == "use" then
+				self.animspeed = INJ_NATIVE
 				self:ReverseAnimToIdle("use")
 			else
 				self:PlayAnim("idle")
 			end
+			self:SetInjStart(0)
 		end
 	end
 

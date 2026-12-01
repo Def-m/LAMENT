@@ -31,7 +31,7 @@ local combine_subclasses = {
             {weapon = "weapon_handcuffs_key"},
             {weapon = "weapon_walkie_talkie"},
             {
-                weapon = "weapon_hk_usp",
+                weapon = "weapon_usp",
                 ammo_mult = 3
             },
 
@@ -107,7 +107,7 @@ local function giveSubClassLoadout(ply, subclass)
         if item.weapon_random_pool then
             local randWep = item.weapon_random_pool[math.random(#item.weapon_random_pool)]
             local wep = ply:Give(randWep)
-            if wep and item.ammo_mult then
+            if IsValid(wep) and item.ammo_mult then
                 ply:GiveAmmo(wep:GetMaxClip1() * item.ammo_mult, wep:GetPrimaryAmmoType(), true)
             end
         else

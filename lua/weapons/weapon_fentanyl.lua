@@ -380,36 +380,12 @@ if CLIENT then
 		end
 		self:DrawWorldModel2(true)
 		if self.showstats and self.modeValues and istable(self.modeValues) then
-			render.PushFilterMag( TEXFILTER.LINEAR )
-			render.PushFilterMin( TEXFILTER.LINEAR )
-			local m = Matrix()
-			m:Translate( Vector(  ScrW() / 2-ScreenScale(60), ScrH() / 2 + ScreenScaleH(125), 0 ) )
-			m:Scale( vector_one * 0.5 )
-
-			cam.PushModelMatrix( m, true )
-				local dose = self:GetDose() or 0
-				local maxDose = self.modeValuesdef and self.modeValuesdef[1] and self.modeValuesdef[1][1] or 1
-				local val = math.Round(dose / maxDose * 100)
-				local x,y = 0, ScrH() / 20
-				local reveal = 1
-				colBrown.a = reveal * 185
-				draw.RoundedBox(2,x,y,x + ScreenScale(210) + ScrW() / 10,ScrH() / 25,colBrown)
-				surface.SetFont("ZCity_Small")
-				surface.SetTextPos(x,y)
-				surface.SetTextColor(255,255,255,255 * reveal)
-				local txt = string.NiceName(tostring(self.modeNames[1]))
-				local w, h = surface.GetTextSize(txt)
-				colBrown.a = reveal * 255
-				draw.SimpleTextOutlined(txt, "ZCity_Small", x, y, Color(255,50,50, 255 * reveal), TEXT_ALIGN_LEFT, TEXT_ALIGN_TOP, 1.5, colBrown)
-
-				surface.SetDrawColor(0,100,0,255 * reveal)
-				surface.DrawRect(x + ScreenScale(210),y,ScrW() / 10 * val / 100,ScrH() / 25)
-				surface.SetDrawColor(0,0,0,255 * reveal)
-				surface.DrawOutlinedRect(x + ScreenScale(210),y,ScrW() / 10,ScrH() / 25, 4)
-			cam.PopModelMatrix()
-
-			render.PopFilterMag()
-			render.PopFilterMin()
+			-- LAMENT: syringe sprite dose HUD (lua/autorun/client/cl_lament_syringehud.lua)
+			local dose = self:GetDose() or 0
+			local maxDose = self.modeValuesdef and self.modeValuesdef[1] and self.modeValuesdef[1][1] or 1
+			if LAMENT_DrawSyringeHUD then
+				LAMENT_DrawSyringeHUD(self, dose / maxDose, string.NiceName(tostring(self.modeNames[1])))
+			end
 		end
 	end
 end

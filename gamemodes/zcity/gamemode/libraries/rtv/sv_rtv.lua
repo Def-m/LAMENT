@@ -20,6 +20,7 @@ local RUNOFF_TIME     = 15   -- head to head length
 local EXTEND_ROUNDS   = 8    -- "Extend map" keeps the map for this many rounds
 local MAX_EXTENDS     = 2    -- per map
 local MAP_CHOICES     = 5
+local MAX_FEATURED    = 2    -- FEATURED rows (keys 9 and 0) for maps that run their own mode
 local RATE_KARMA      = 5    -- karma for rating the map (once per vote)
 local REVIEW_MAX_LEN  = 140  -- characters per written review
 local REVIEWS_SHOWN   = 12   -- newest reviews sent per map
@@ -256,7 +257,11 @@ local function getmaps()
         map = map:sub(1, -5)
         local prefix = map:Split("_")[1]
         if (allowedPrefix[prefix] or not string.find(map, "_")) and not blacklist[map] and not map:lower():StartWith("background") then
-            table.insert(mappull, map)
+            -- LAMENT: maps that only run their own mode (HL2 co-op, battle royale) are offered in the
+            -- FEATURED row instead of as normal map cards
+            if not (zb.IsMapModeMap and zb.IsMapModeMap(map)) then
+                table.insert(mappull, map)
+            end
         end
     end
 end
@@ -445,6 +450,75 @@ hook.Add("InitPostEntity", "zb_GetMaps", function()
     getmaps()
 end)
 
+--;; ---------- featured maps ----------
+-- Modes with their own maps offer them through MODE:GetFeaturedMaps(currentMap), returning
+-- {{map = , mode = , name = , sub = , desc = , color = {r, g, b}}, ...}
+-- Only one special mode is offered per vote. When more than one has maps to offer, one is picked
+-- with these weights (Danger Zone 65%, HL2 co-op 35%; any other mode counts as 50).
+local FEATURED_WEIGHTS = {br = 65, coop = 35}
+
+local function CollectFeatured(opts)
+    local out, seen = {}, {}
+    local cur = string.lower(game.GetMap())
+    local exclude = opts and opts.excludeFeaturedModes or {}
+
+    local offers, total = {}, 0
+    for name, mode in SortedPairs(zb.modes or {}) do
+        if exclude[name] or not isfunction(mode.GetFeaturedMaps) then continue end
+        local ok, list = pcall(mode.GetFeaturedMaps, mode, cur)
+        if not ok then
+            ErrorNoHalt("[MapVote] " .. name .. ":GetFeaturedMaps failed: " .. tostring(list) .. "\n")
+            continue
+        end
+        local usable = {}
+        for _, entry in ipairs(istable(list) and list or {}) do
+            local map = istable(entry) and isstring(entry.map) and string.lower(entry.map) or nil
+            if map and map ~= "" and map ~= cur and file.Exists("maps/" .. map .. ".bsp", "GAME") then usable[#usable + 1] = entry end
+        end
+        if #usable > 0 then
+            local weight = FEATURED_WEIGHTS[name] or 50
+            offers[#offers + 1] = {name = name, list = usable, weight = weight}
+            total = total + weight
+        end
+    end
+
+    local pick = offers[1]
+    if #offers > 1 and total > 0 then
+        local r = math.Rand(0, total)
+        for _, offer in ipairs(offers) do
+            r = r - offer.weight
+            if r <= 0 then pick = offer break end
+        end
+    end
+
+    for _, offer in ipairs(pick and {pick} or {}) do
+        local name, list = offer.name, offer.list
+        for _, entry in ipairs(list) do
+            if #out >= MAX_FEATURED then break end
+            local map = istable(entry) and isstring(entry.map) and string.lower(entry.map) or nil
+            if map and map ~= "" and map ~= cur and not seen[map] and file.Exists("maps/" .. map .. ".bsp", "GAME") then
+                seen[map] = true
+                local col = istable(entry.color) and entry.color or {}
+                table.insert(out, {
+                    map = map,
+                    mode = isstring(entry.mode) and entry.mode or name,
+                    name = tostring(entry.name or map),
+                    sub = tostring(entry.sub or "FEATURED"),
+                    desc = tostring(entry.desc or ""),
+                    color = {tonumber(col[1] or col.r) or 235, tonumber(col[2] or col.g) or 235, tonumber(col[3] or col.b) or 235},
+                })
+            end
+        end
+    end
+    return out
+end
+
+-- how many rounds "Extend map" gives (battle royale: 2)
+local function ExtendRounds()
+    local mode = CurrentRound and CurrentRound()
+    return mode and mode.RTVExtendRounds or EXTEND_ROUNDS
+end
+
 --;; ---------- networking ----------
 local function SendTally()
     if not vote then return end
@@ -471,11 +545,17 @@ local function PayloadFor(ply)
         reviews[m] = ReviewList(m)
         tagCounts[m] = TagCounts(m)
     end
+    for _, f in ipairs(vote.featured or {}) do
+        ratings[f.map] = RatingSummary(f.map)
+        reviews[f.map] = ReviewList(f.map)
+        tagCounts[f.map] = TagCounts(f.map)
+    end
     local mine = MyEntry(ply, cur)
 
     return {
         phase = vote.phase,
         maps = vote.maps,
+        featured = vote.featured or {},
         options = vote.options,
         runoff = vote.runoff,
         endTime = vote.endTime,
@@ -493,7 +573,7 @@ local function PayloadFor(ply)
         reviewMax = REVIEW_MAX_LEN,
         rated = vote.rated[ply:SteamID64()] and true or false,
         myVote = vote.ballots[ply],
-        extendRounds = EXTEND_ROUNDS,
+        extendRounds = ExtendRounds(),
         rateKarma = RATE_KARMA,
     }
 end
@@ -527,11 +607,16 @@ local function SendRating()
 end
 
 --;; ---------- vote flow ----------
-local function OpenVote(duration, exclude, canReroll, keepRated)
+local function OpenVote(duration, exclude, canReroll, keepRated, opts, keepFeatured)
+    opts = opts or {}
     local maps = BuildChoices(exclude)
+    local featured = keepFeatured or CollectFeatured(opts)
+
+    local mode = CurrentRound and CurrentRound()
+    local canExtend = (zb.MapVoteExtends or 0) < MAX_EXTENDS and not opts.noExtend and not (mode and mode.NoRTVExtend)
 
     local options = {}
-    if (zb.MapVoteExtends or 0) < MAX_EXTENDS then table.insert(options, "extend") end
+    if canExtend then table.insert(options, "extend") end
     if canReroll then table.insert(options, "reroll") end
     table.insert(options, "random")
 
@@ -545,8 +630,11 @@ local function OpenVote(duration, exclude, canReroll, keepRated)
         endTime = CurTime() + duration,
         duration = duration,
         canReroll = canReroll,
+        featured = featured,
+        opts = opts,
     }
     for _, m in ipairs(maps) do vote.valid[m] = true end
+    for _, f in ipairs(featured) do vote.valid[f.map] = true end
     for _, o in ipairs(options) do vote.valid[o] = true end
 
     SendStart()
@@ -578,7 +666,7 @@ local function Finish(opt)
     if opt == "reroll" then
         local exclude = {}
         for _, m in ipairs(vote.maps) do exclude[m] = true end
-        OpenVote(VOTE_TIME, exclude, false, vote.rated)
+        OpenVote(VOTE_TIME, exclude, false, vote.rated, vote.opts, vote.featured)
         return
     end
 
@@ -586,7 +674,13 @@ local function Finish(opt)
 
     if opt == "extend" then
         zb.MapVoteExtends = (zb.MapVoteExtends or 0) + 1
-        zb.Roundscount = RTV_ROUND_LIMIT + 1 - EXTEND_ROUNDS
+        local mode = CurrentRound and CurrentRound()
+        if mode and mode.RTVRoundLimit and mode.RTVExtendRounds then
+            -- modes with their own round limit (battle royale: 3 rounds, +2 when extended)
+            zb.Roundscount = math.max(mode.RTVRoundLimit - mode.RTVExtendRounds, 0)
+        else
+            zb.Roundscount = RTV_ROUND_LIMIT + 1 - EXTEND_ROUNDS
+        end
         if zb.ClearRTVVotes then zb.ClearRTVVotes() end
         SendEnd("extend", game.GetMap())
 
@@ -652,13 +746,15 @@ function zb.ThinkRTV()
     if CurTime() >= vote.endTime then Resolve() end
 end
 
-function zb.StartRTV(time)
+-- opts (optional): excludeFeaturedModes = {coop = true} keeps a mode out of the FEATURED row,
+-- noExtend = true hides "Extend map"
+function zb.StartRTV(time, opts)
     if zb.votestarted then return end
     getmaps()
 
     zb.votestarted = true
     endStarted = false
-    OpenVote(time or VOTE_TIME, nil, true)
+    OpenVote(time or VOTE_TIME, nil, true, nil, istable(opts) and opts or nil)
 
     hook.Add("Think", "RTVThink", zb.ThinkRTV)
 end

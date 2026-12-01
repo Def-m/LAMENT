@@ -2,6 +2,7 @@
 
 hg = hg or {}
 hg.CoopPersistence = hg.CoopPersistence or {}
+local COOP = hg.CoopCampaign
 
 local SAVE_PATH = "coop_persistence/"
 
@@ -14,11 +15,11 @@ end
 
 function hg.CoopPersistence.SaveAllPlayers()
     local data = {}
-    
+
     for steamid, playerData in pairs(hg.CoopPersistence.PendingSave or {}) do
         data[steamid] = playerData
     end
-    
+
     if table.Count(data) > 0 then
         file.Write(hg.CoopPersistence.GetSavePath(), util.TableToJSON(data, true))
     end
@@ -27,36 +28,53 @@ end
 function hg.CoopPersistence.LoadAllPlayers()
     local path = hg.CoopPersistence.GetSavePath()
     local content = file.Read(path, "DATA")
-    
-    if content then
-        local data = util.JSONToTable(content)
-        if data then
-            hg.CoopPersistence.LoadedData = data
-            return data
-        end
+    local data = content and util.JSONToTable(content) or nil
+
+    hg.CoopPersistence.Expected = {}
+    hg.CoopPersistence.ResumedCampaign = nil
+
+    if istable(data) and next(data) then
+        hg.CoopPersistence.LoadedData = data
+        -- everyone who made it through the last map is on their way: wait for them
+        for steamid in pairs(data) do hg.CoopPersistence.Expected[steamid] = true end
+        return data
     end
-    
+
+    -- nothing carried over from a map change: if the saved campaign continues on this map, use its gear
+    local save = COOP and COOP.LoadCampaignSave and COOP.LoadCampaignSave()
+    if save and save.map == string.lower(game.GetMap()) and istable(save.players) then
+        hg.CoopPersistence.LoadedData = table.Copy(save.players)
+        hg.CoopPersistence.ResumedCampaign = true
+        return hg.CoopPersistence.LoadedData
+    end
+
     hg.CoopPersistence.LoadedData = {}
     return {}
+end
+
+-- SteamIDs of the players who finished the last map (the co-op start waits for them to load in)
+function hg.CoopPersistence.ExpectedPlayers()
+    return hg.CoopPersistence.Expected or {}
 end
 
 
 function hg.CoopPersistence.ClearSavedData()
     hg.CoopPersistence.PendingSave = {}
     hg.CoopPersistence.LoadedData = {}
+    hg.CoopPersistence.Expected = {}
     file.Delete(hg.CoopPersistence.GetSavePath())
 end
 
 
 function hg.CoopPersistence.SavePlayerData(ply)
     if not IsValid(ply) or not ply:IsPlayer() then return end
-    
+
     local steamid = ply:SteamID()
     hg.CoopPersistence.PendingSave = hg.CoopPersistence.PendingSave or {}
-    
+
     local weaponsData = {}
     local inv = ply:GetNetVar("Inventory", {})
-    
+
     if inv.Weapons then
         for wepClass, wepData in pairs(inv.Weapons) do
             if wepClass == "hg_sling" or wepClass == "hg_brassknuckles" or wepClass == "hg_flashlight" then
@@ -79,7 +97,7 @@ function hg.CoopPersistence.SavePlayerData(ply)
     for _, wep in ipairs(ply:GetWeapons()) do
         local wepClass = wep:GetClass()
         if wepClass == "weapon_hands_sh" or wepClass == "weapon_zombclaws" then continue end
-        
+
         if not weaponsData[wepClass] then
             if wep.GetInfo then
                 weaponsData[wepClass] = wep:GetInfo()
@@ -108,7 +126,7 @@ function hg.CoopPersistence.SavePlayerData(ply)
             armorData[placement] = armorName
         end
     end
-    
+
     local armorHealthData = {}
     if ply.armors_health then
         for placement, health in pairs(ply.armors_health) do
@@ -116,12 +134,14 @@ function hg.CoopPersistence.SavePlayerData(ply)
         end
     end
 
-    local role = ply.role or {}
-    local roleName = role.name or "Refugee"
-    local roleColor = role.color or Color(255, 155, 0)
+    -- zb.GiveRole only tells the client, so the server keeps its own copy of the role (ply.CoopRole).
+    -- The old code read ply.role here, which is never set on the server: everyone came back as "Refugee".
+    local roleName = ply.CoopRole or (ply.PlayerClassName == "Gordon" and "Freeman") or ply.PlayerClassName or "Rebel"
+    local roleColor = (ply.PlayerClassName == "Gordon" and Color(255, 155, 0)) or Color(255, 155, 0)
 
     local playerClass = ply.PlayerClassName or "Refugee"
-    local subClass = ply.subClass
+    -- the classes clear ply.subClass as soon as they're set up, so co-op tracks it in ply.CoopSubClass
+    local subClass = ply.CoopSubClass
 
     local hevData = nil
     if ply.HEV and ply:GetNetVar("HEVSuit") then
@@ -131,7 +151,7 @@ function hg.CoopPersistence.SavePlayerData(ply)
             Morphine = ply.HEV.Morphine
         }
     end
-    
+
     hg.CoopPersistence.PendingSave[steamid] = {
         Weapons = weaponsData,
         Ammo = ammoData,
@@ -144,29 +164,29 @@ function hg.CoopPersistence.SavePlayerData(ply)
         SubClass = subClass,
         Health = ply:Health(),
         MaxHealth = ply:GetMaxHealth(),
-        HEV = hevData, 
-        Nick = ply:Nick() 
+        HEV = hevData,
+        Nick = ply:Nick()
     }
 end
 
 
 function hg.CoopPersistence.RestorePlayerData(ply)
     if not IsValid(ply) or not ply:IsPlayer() then return false end
-    
+
     local steamid = ply:SteamID()
     local data = hg.CoopPersistence.LoadedData and hg.CoopPersistence.LoadedData[steamid]
-    
+
     if not data then return false end
-    
-    
+    data.Weapons = data.Weapons or {}
+
     ply:SetSuppressPickupNotices(true)
     ply.noSound = true
-    
+
     local inv = ply:GetNetVar("Inventory", {})
     inv.Weapons = inv.Weapons or {}
     inv.Ammo = inv.Ammo or {}
     inv.Attachments = data.Attachments or {}
-    
+
     if data.Weapons["hg_sling"] then
         inv.Weapons["hg_sling"] = true
     end
@@ -176,14 +196,18 @@ function hg.CoopPersistence.RestorePlayerData(ply)
     if data.Weapons["hg_flashlight"] then
         inv.Weapons["hg_flashlight"] = true
     end
-    
+
     ply:SetNetVar("Inventory", inv)
-    
+
     for wepClass, wepData in pairs(data.Weapons) do
         if wepClass == "hg_sling" or wepClass == "hg_brassknuckles" or wepClass == "hg_flashlight" then
             continue
         end
-        
+
+        -- saves made before the weapon renames still load
+        wepClass = hg.CanonicalWeaponClass and hg.CanonicalWeaponClass(wepClass) or wepClass
+        if not weapons.GetStored(wepClass) then continue end
+
         local wep = ply:Give(wepClass)
         if IsValid(wep) then
             if istable(wepData) then
@@ -196,54 +220,54 @@ function hg.CoopPersistence.RestorePlayerData(ply)
             end
         end
     end
-    
+
     for ammoName, count in pairs(data.Ammo or {}) do
         ply:GiveAmmo(count, ammoName, true)
     end
-    
+
     if data.Armor and hg.AddArmor then
         for placement, armorName in pairs(data.Armor) do
             hg.AddArmor(ply, armorName)
         end
     end
-    
+
     if data.Armor_health then
         ply.armors_health = ply.armors_health or {}
         for placement, health in pairs(data.Armor_health) do
             ply.armors_health[placement] = health
         end
     end
-    
+
     if data.Health then
-        ply:SetHealth(math.max(data.Health, 50)) 
+        ply:SetHealth(math.max(data.Health, 50))
     end
-    
+
     if data.HEV then
         ply.HEV = ply.HEV or {}
         ply.HEV.Power = data.HEV.Power or 75
         ply.HEV.Medicine = data.HEV.Medicine or 600
         ply.HEV.Morphine = data.HEV.Morphine or 4
     end
-    
+
     timer.Simple(0.1, function()
         if IsValid(ply) then
             ply.noSound = false
             ply:SetSuppressPickupNotices(false)
         end
     end)
-    
+
     return true, data
 end
 
 function hg.CoopPersistence.HasSurvivedGordon()
     local loadedData = hg.CoopPersistence.LoadedData or {}
-    
+
     for steamid, data in pairs(loadedData) do
         if data.PlayerClass == "Gordon" or data.Role == "Freeman" then
             return true, steamid
         end
     end
-    
+
     return false, nil
 end
 
@@ -255,6 +279,34 @@ function hg.CoopPersistence.MarkPlayerRestored(steamid)
     if hg.CoopPersistence.LoadedData then
         hg.CoopPersistence.LoadedData[steamid] = nil
     end
+end
+
+--\\ campaign save: written at the end of every chapter, used by "Save & Quit" and the RTV FEATURED row
+local CAMPAIGN_FILE = SAVE_PATH .. "campaign.json"
+
+function COOP.SaveCampaign(map)
+    if not isstring(map) or map == "" then return end
+    local data = {
+        map = string.lower(map),
+        chapter = COOP.ChapterIndex(map),
+        saved = os.time(),
+        players = table.Copy(hg.CoopPersistence.PendingSave or {}),
+    }
+    file.CreateDir(SAVE_PATH)
+    file.Write(CAMPAIGN_FILE, util.TableToJSON(data, true))
+end
+
+function COOP.LoadCampaignSave()
+    local content = file.Read(CAMPAIGN_FILE, "DATA")
+    if not content then return end
+    local data = util.JSONToTable(content)
+    if not istable(data) or not isstring(data.map) or data.map == "" then return end
+    data.map = string.lower(data.map)
+    return data
+end
+
+function COOP.ClearCampaignSave()
+    if file.Exists(CAMPAIGN_FILE, "DATA") then file.Delete(CAMPAIGN_FILE) end
 end
 
 hook.Add("ShutDown", "CoopPersistence_SaveOnShutdown", function()
@@ -269,10 +321,12 @@ hook.Add("InitPostEntity", "CoopPersistence_LoadOnStart", function()
     end)
 end)
 
+-- the session file only carries gear from one co-op map to the next; anything else wipes it
+-- (the campaign save in campaign.json stays)
 hook.Add("ZB_PreRoundStart", "CoopPersistence_ClearOnModeChange", function()
     local nextRound = zb.nextround or "hmcd"
     local nextMode = zb:GetMode(nextRound)
-    
+
     if nextMode ~= "coop" then
         hg.CoopPersistence.ClearSavedData()
     end
@@ -284,71 +338,6 @@ hook.Add("ZB_StartRound", "CoopPersistence_ClearPending", function()
     end
 end)
 
-
-hook.Add("PlayerSpawn", "CoopPersistence_MidRoundSpawn", function(ply)
-    if not CurrentRound or CurrentRound().name ~= "coop" then return end
-    if not zb or zb.ROUND_STATE ~= 1 then return end 
-    timer.Simple(0.5, function()
-        if not IsValid(ply) or not ply:Alive() then return end
-        local hasWeapons = #ply:GetWeapons() > 1 
-        if hasWeapons then return end
-        if CurrentRound().GetPlySpawn then
-            CurrentRound():GetPlySpawn(ply)
-        end
-        
-        local steamid = ply:SteamID()
-        local savedData = hg.CoopPersistence.GetPlayerData(steamid)
-        
-        if savedData then
-           
-            local restored, data = hg.CoopPersistence.RestorePlayerData(ply)
-            
-            if restored and data then
-                local savedPlayerClass = data.PlayerClass
-                local savedRole = data.Role
-                local savedRoleColor = data.RoleColor and Color(data.RoleColor[1], data.RoleColor[2], data.RoleColor[3]) or Color(255, 155, 0)
-                local savedSubClass = data.SubClass
-                
-               
-                if savedPlayerClass == "Gordon" or savedRole == "Freeman" then
-                    ply:SetPlayerClass("Gordon", {bRestored = true})
-                    zb.GiveRole(ply, "Freeman", Color(255, 155, 0))
-                elseif savedSubClass == "medic" then
-                    ply.subClass = "medic"
-                    ply:SetPlayerClass(savedPlayerClass or "Rebel", {bNoEquipment = true})
-                    zb.GiveRole(ply, "Medic", Color(190, 0, 0))
-                else
-                    ply:SetPlayerClass(savedPlayerClass or "Rebel", {bNoEquipment = true})
-                    zb.GiveRole(ply, savedRole or "Rebel", savedRoleColor)
-                end
-                
-                hg.CoopPersistence.MarkPlayerRestored(steamid)
-                
-                ply:Give("weapon_hands_sh")
-                ply:SelectWeapon("weapon_hands_sh")
-                
-            end
-        else
-            local currentMap = game.GetMap()
-            local mapData = CurrentRound().Maps[currentMap] or {PlayerEqipment = "rebel"}
-            local playerClass = mapData.PlayerEqipment
-            
-            local inv = ply:GetNetVar("Inventory", {})
-            inv["Weapons"] = inv["Weapons"] or {}
-            inv["Weapons"]["hg_sling"] = true
-            inv["Weapons"]["hg_flashlight"] = true
-            ply:SetNetVar("Inventory", inv)
-            
-            if playerClass == "refugee" or playerClass == "citizen" then
-                ply:SetPlayerClass("Refugee", {bNoEquipment = playerClass == "citizen"})
-                zb.GiveRole(ply, "Refugee", Color(255, 155, 0))
-            elseif playerClass == "rebel" then
-                ply:SetPlayerClass("Rebel")
-                zb.GiveRole(ply, "Rebel", Color(255, 155, 0))
-            end
-            
-            ply:Give("weapon_hands_sh")
-            ply:SelectWeapon("weapon_hands_sh")
-        end
-    end)
-end)
+-- (late joiners are spawned and equipped by the mode itself now, see MODE:SpawnLateJoiner in sv_coop.lua.
+-- The old PlayerSpawn hook here also caught players who had just possessed an unarmed NPC and
+-- teleported them back to the start of the map.)

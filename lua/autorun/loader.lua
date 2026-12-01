@@ -21,8 +21,10 @@ local function AddFile(File, dir)
 	local fileSide = string.lower(string.Left(File, 3))
 	local fileSide2 = string.lower(string.Right(string.sub(File, 1, -5), 3))
 	local side = sides[fileSide] or sides[fileSide2]
-	if SERVER and side == "sv_" then
-		include(dir .. File)
+	if side == "sv_" then
+		-- server files only ever run on the server (the client used to fall through to the last branch and
+		-- try to run them, which errors whenever it can see the files, e.g. with sv_allowcslua 1)
+		if SERVER then include(dir .. File) end
 	elseif side == "sh_" then
 		if SERVER then AddCSLuaFile(dir .. File) end
 		include(dir .. File)

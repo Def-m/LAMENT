@@ -139,10 +139,42 @@ local legacyWeaponClasses = {
 	weapon_thiamine = "weapon_thiamine_tpik",
 	weapon_painkillers = "weapon_painkillers_tpik",
 	weapon_betablock = "weapon_betablock_tpik",
+
+	-- LAMENT: Z-City weapons that REMORSE / JUDGE renamed or removed. HL2 co-op, the rebel/refugee/combine
+	-- classes and old co-op saves still asked for these, got nothing back and broke loadouts.
+	weapon_hk_usp = "weapon_usp",
+	weapon_hg_hl2grenade = "weapon_hg_hl2nade_tpik",
+	weapon_mosin = "weapon_mosinnagant",
+	weapon_skorpion1 = "weapon_skorpion",
+	weapon_makarov = "weapon_pm",
+	weapon_tokarev = "weapon_pm",
+	weapon_akmwreked = "weapon_akm",
+	weapon_ar15 = "weapon_tx15",
+	weapon_mini14 = "weapon_adar215",
+	weapon_doublebarrel = "weapon_mr43",
+	weapon_doublebarrel_short = "weapon_mr43_short",
+	weapon_winchester = "weapon_toz106",
+	weapon_sok94 = "weapon_sks",
+	weapon_mk78 = "weapon_m249",
 }
 
 function hg.CanonicalWeaponClass(class)
 	return legacyWeaponClasses[class] or class
+end
+
+-- LAMENT: gives a weapon plus `clips` spare magazines. Old class names are translated, and a weapon that
+-- isn't on the server is skipped instead of erroring on a NULL entity (which used to abort the whole loadout).
+function hg.GiveWithAmmo(ply, class, clips)
+	if not IsValid(ply) or not isstring(class) then return NULL end
+	class = hg.CanonicalWeaponClass(class)
+	if not weapons.GetStored(class) then return NULL end
+
+	local wep = ply:Give(class)
+	if not IsValid(wep) then wep = ply:GetWeapon(class) end
+	if IsValid(wep) and (clips or 0) > 0 and wep:GetMaxClip1() > 0 and wep:GetPrimaryAmmoType() >= 0 then
+		ply:GiveAmmo(wep:GetMaxClip1() * clips, wep:GetPrimaryAmmoType(), true)
+	end
+	return wep
 end
 
 function hg.MigrateLegacyWeaponInventory(inventory)

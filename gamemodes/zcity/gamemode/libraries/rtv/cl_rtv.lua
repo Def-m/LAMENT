@@ -1,6 +1,6 @@
 --;; ===================================
 --;; Chudmorse map vote menu (client) - spotlight + live board layout
---;; F3 hides/shows it, 1-8 votes, stars rate the current map.
+--;; F3 hides/shows it, 1-8 votes (9 and 0 for FEATURED maps), stars rate the current map.
 --;; ===================================
 zb = zb or {}
 
@@ -38,6 +38,27 @@ local C = {
 local OPTION_SLOT = {extend = 6, reroll = 7, random = 8}
 local SLOT_OPTION = {[6] = "extend", [7] = "reroll", [8] = "random"}
 local OPTION_COLOR = {extend = C.edge, reroll = C.edge, random = C.edge}
+
+-- FEATURED: maps that run their own mode (HL2 co-op, battle royale), voted with 9 and 0
+local function FeaturedList()
+    return MV.data and MV.data.featured or {}
+end
+
+local function FeaturedEntry(opt)
+    if not opt then return end
+    for _, f in ipairs(FeaturedList()) do
+        if f.map == opt then return f end
+    end
+end
+
+local function FeaturedColor(f)
+    local c = f and f.color
+    return c and Color(c[1] or 235, c[2] or 235, c[3] or 235) or C.silver
+end
+
+local function SlotKey(slot)
+    return slot == 10 and "0" or tostring(slot)
+end
 
 local gradUp = Material("gui/gradient_up")
 local gradDown = Material("gui/gradient_down")
@@ -242,6 +263,7 @@ local function Offered(opt)
     local d = MV.data
     if not d or not opt then return false end
     if OPTION_SLOT[opt] then return table.HasValue(d.options or {}, opt) end
+    if FeaturedEntry(opt) then return true end
     return table.HasValue(d.maps or {}, opt)
 end
 
@@ -256,6 +278,10 @@ end
 
 local function SlotOption(i)
     if SLOT_OPTION[i] then return SLOT_OPTION[i] end
+    if i == 9 or i == 10 then
+        local f = FeaturedList()[i - 8]
+        return f and f.map
+    end
     return MV.data and MV.data.maps and MV.data.maps[i]
 end
 
@@ -263,7 +289,14 @@ local function OptionLabel(opt)
     if opt == "extend" then return "Extend map" end
     if opt == "reroll" then return "None of these" end
     if opt == "random" then return "Random map" end
+    local f = FeaturedEntry(opt)
+    if f then return f.name end
     return PrettyName(opt)
+end
+
+local function MapTitle(map)
+    local f = FeaturedEntry(map)
+    return f and f.name or PrettyName(map)
 end
 
 local voteCD = 0
@@ -439,6 +472,15 @@ local function PaintRow(s, w, h)
     local bg = C.card
     surface.SetDrawColor(Lerp(s.hf, bg.r, C.cardHover.r), Lerp(s.hf, bg.g, C.cardHover.g), Lerp(s.hf, bg.b, C.cardHover.b), bg.a)
     surface.DrawRect(0, 0, w, h)
+    local fe = FeaturedEntry(opt)
+    local fc = fe and FeaturedColor(fe)
+    if fe then
+        surface.SetDrawColor(fc.r, fc.g, fc.b, 22 + 18 * s.hf)
+        surface.DrawRect(0, 0, w, h)
+        surface.SetDrawColor(fc.r, fc.g, fc.b, 50)
+        surface.SetMaterial(gradDown)
+        surface.DrawTexturedRect(0, 0, w * 0.5, h)
+    end
 
     -- the row itself is the vote bar
     local count, total = Count(opt), TotalVotes()
@@ -451,12 +493,12 @@ local function PaintRow(s, w, h)
         surface.DrawRect(w * s.barFrac - 1, 0, 2, h)
     end
 
-    -- left edge: red only for your own vote
-    surface.SetDrawColor(MV.myVote == opt and C.red or Color(255, 255, 255, 25))
+    -- left edge: red only for your own vote (featured rows keep their colour)
+    surface.SetDrawColor(MV.myVote == opt and C.red or fc or Color(255, 255, 255, 25))
     surface.DrawRect(0, 0, U(3), h)
 
     local bs = U(22)
-    NumberBox(s.slot, U(12), h / 2 - bs / 2, bs)
+    NumberBox(SlotKey(s.slot), U(12), h / 2 - bs / 2, bs)
 
     local ix = U(12) + bs + U(10)
     local iw, ih = math.floor(h * 1.5), h - U(12)
@@ -481,8 +523,8 @@ local function PaintRow(s, w, h)
     draw.SimpleText(Fit(OptionLabel(opt), "ChudMV_Name", nameW), "ChudMV_Name", tx, h * 0.36, C.text, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
 
     if isMap then
-        local sub = (Prefix(opt) or "MAP")
-        draw.SimpleText(sub, "ChudMV_Tiny", tx, h * 0.72, C.dim, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
+        local sub = fe and fe.sub or (Prefix(opt) or "MAP")
+        draw.SimpleText(sub, "ChudMV_Tiny", tx, h * 0.72, fe and fc or C.dim, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
         surface.SetFont("ChudMV_Tiny")
         local sw = surface.GetTextSize(sub)
         local _, n = RatingOf(opt)
@@ -640,6 +682,12 @@ local function DrawSpot(panel, opt, x, y, w, h)
     surface.SetDrawColor(0, 0, 0, 235)
     surface.SetMaterial(gradUp)
     surface.DrawTexturedRect(x, y + imgH * 0.35, w, imgH * 0.65 + 1)
+    local fe = FeaturedEntry(opt)
+    if fe then
+        local fc = FeaturedColor(fe)
+        surface.SetDrawColor(fc.r, fc.g, fc.b, 255)
+        surface.DrawRect(x, y, w, U(4))
+    end
 
     local tag
     if MV.result and MV.result.opt == opt then tag = opt == "extend" and "STAYING" or "NEXT MAP"
@@ -658,7 +706,7 @@ local function DrawSpot(panel, opt, x, y, w, h)
     local pct = total > 0 and math.Round(count / total * 100) or 0
     draw.SimpleText(pct .. "%", "ChudMV_Pct", x + w - U(14), y + U(23), C.text, TEXT_ALIGN_RIGHT, TEXT_ALIGN_CENTER)
 
-    local sub = isMap and (Prefix(opt) or "MAP") or "OPTION"
+    local sub = fe and ("FEATURED  ·  " .. fe.sub) or (isMap and (Prefix(opt) or "MAP") or "OPTION")
     draw.SimpleText(sub, "ChudMV_Tiny", x + U(16), y + imgH - U(46), C.dim, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
     TextShadow(Fit(OptionLabel(opt), "ChudMV_Spot", w - U(32)), "ChudMV_Spot", x + U(16), y + imgH - U(20), C.text, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
 
@@ -678,6 +726,16 @@ local function DrawSpot(panel, opt, x, y, w, h)
         draw.SimpleText(Fit(OptionDesc(opt), "ChudMV_Small", w - U(120)), "ChudMV_Small", x + U(16), sy, C.dim, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
     end
     draw.SimpleText(count == 1 and "1 vote" or (count .. " votes"), "ChudMV_Small", x + w - U(16), sy, C.dim, TEXT_ALIGN_RIGHT, TEXT_ALIGN_CENTER)
+
+    -- what a featured map plays like
+    if fe and fe.desc ~= "" then
+        local lines = Wrap(fe.desc, "ChudMV_Small", w - U(32))
+        local n = math.min(#lines, 3)
+        for i = 1, n do
+            draw.SimpleText(lines[i], "ChudMV_Small", x + U(16), sy + U(6) + i * U(18), C.text, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
+        end
+        sy = sy + U(12) + n * U(18)
+    end
 
     -- most used tags
     local tagMap = imgMap
@@ -1163,7 +1221,7 @@ local function PaintFrame(s, w, h)
         if MV.result.opt == "extend" then
             title = "Staying on " .. PrettyName(d.current)
         else
-            title = PrettyName(MV.result.map) .. " is next"
+            title = MapTitle(MV.result.map) .. " is next"
         end
     elseif d.phase == 2 then
         label = "RUNOFF"
@@ -1177,7 +1235,7 @@ local function PaintFrame(s, w, h)
 
     local voted = TotalVotes()
     local sub = voted .. "/" .. math.max(MV.players, voted) .. " voted  ·  "
-        .. (d.phase == 2 and "most votes wins" or "click or press 1-8  ·  50%+ wins, else top two face off")
+        .. (d.phase == 2 and "most votes wins" or ("click or press " .. (#FeaturedList() > 0 and "1-0" or "1-8") .. "  ·  50%+ wins, else top two face off"))
     draw.SimpleText(Fit(sub, "ChudMV_Small", rw - U(110)), "ChudMV_Small", rx, pad + U(62), C.dim, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
 
     -- countdown ring
@@ -1201,6 +1259,16 @@ local function PaintFrame(s, w, h)
     WithScale(s, cx, cy, tsc, function()
         draw.SimpleText(tostring(secs), "ChudMV_Pct", cx, cy, urgent and C.red or C.text, TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
     end)
+
+    -- FEATURED label above the featured rows
+    if s.featLabelY then
+        draw.SimpleText("FEATURED", "ChudMV_Tiny", rx, s.featLabelY, C.text, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
+        surface.SetFont("ChudMV_Tiny")
+        local lw = surface.GetTextSize("FEATURED")
+        draw.SimpleText("modes that only run on their own maps", "ChudMV_Tiny", rx + lw + U(10), s.featLabelY, C.dim, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
+        surface.SetDrawColor(255, 255, 255, 20)
+        surface.DrawRect(rx, s.featLabelY + U(10), rw, 1)
+    end
 
     -- divider between maps and the extra options
     local dy = s.dividerY
@@ -1242,8 +1310,9 @@ function zb.BuildMapVote()
     if IsValid(MV.frame) then MV.frame:Remove() end
     if not MV.data then return end
 
+    local nf = #FeaturedList()
     local W = math.min(U(1200), ScrW() - U(40))
-    local H = math.min(U(740), ScrH() - U(40))
+    local H = math.min(U(740 + nf * 52), ScrH() - U(40))
     local pad, gap = U(20), U(6)
     local L = math.floor(W * 0.38)
 
@@ -1308,10 +1377,14 @@ function zb.BuildMapVote()
     local rateH = U(196)
     local rateY = H - pad - rateH
     local top = pad + U(90)
-    local avail = rateY - U(14) - top - U(26)
-    local mapRowH = math.floor(math.min(U(52), (avail - gap * 7) / 7.4))
+    local featHead = nf > 0 and U(24) or 0
+    local avail = rateY - U(14) - top - U(26) - featHead
+    local mapRowH = math.floor(math.min(U(52), (avail - gap * (7 + nf)) / (7.4 + nf)))
     local optRowH = math.floor(mapRowH * 0.8)
-    f.mapTop, f.mapRowH, f.rowGap = top, mapRowH, gap
+    local featTop = top + featHead
+    local mapTop = featTop + nf * (mapRowH + gap) + (nf > 0 and U(6) or 0)
+    f.featLabelY = nf > 0 and (top + U(8)) or nil
+    f.mapTop, f.mapRowH, f.rowGap = mapTop, mapRowH, gap
     f.mapRows = {}
 
     local function MakeRow(slot, y, h, delay, fixed)
@@ -1337,10 +1410,14 @@ function zb.BuildMapVote()
         return r
     end
 
-    for i = 1, 5 do
-        table.insert(f.mapRows, MakeRow(i, top + (i - 1) * (mapRowH + gap), mapRowH, 0.05 * i))
+    for i = 1, nf do
+        local r = MakeRow(8 + i, featTop + (i - 1) * (mapRowH + gap), mapRowH, 0.03 * i)
+        r.featured = true
     end
-    f.dividerY = top + 5 * (mapRowH + gap) + U(10)
+    for i = 1, 5 do
+        table.insert(f.mapRows, MakeRow(i, mapTop + (i - 1) * (mapRowH + gap), mapRowH, 0.05 * i))
+    end
+    f.dividerY = mapTop + 5 * (mapRowH + gap) + U(10)
     local optTop = f.dividerY + U(14)
     for i, opt in ipairs({"extend", "reroll", "random"}) do
         MakeRow(OPTION_SLOT[opt], optTop + (i - 1) * (optRowH + gap), optRowH, 0.3 + 0.05 * i, opt)
@@ -1510,6 +1587,8 @@ hook.Add("Think", "ChudMV_Keys", function()
     local f3 = JustPressed(KEY_F3)
     local nums = {}
     for i = 1, 8 do nums[i] = JustPressed(KEY_1 + i - 1) end
+    nums[9] = JustPressed(KEY_9)
+    nums[10] = JustPressed(KEY_0)
 
     if chatOpen or gui.IsGameUIVisible() or gui.IsConsoleVisible() or IsValid(vgui.GetKeyboardFocus()) then return end
 
@@ -1518,7 +1597,7 @@ hook.Add("Think", "ChudMV_Keys", function()
     end
 
     if MV.hidden or not IsValid(MV.frame) then return end
-    for i = 1, 8 do
+    for i = 1, 10 do
         if nums[i] and CastVote(SlotOption(i)) then PunchCard(MV.cards and MV.cards[i]) end
     end
 end)
@@ -1526,7 +1605,7 @@ end)
 hook.Add("PlayerBindPress", "ChudMV_Binds", function(ply, bind, pressed)
     if not MV.data then return end
     if bind:find("gm_showspare1", 1, true) then return true end
-    if not MV.hidden and IsValid(MV.frame) and bind:find("^slot[1-8]") then return true end
+    if not MV.hidden and IsValid(MV.frame) and bind:find("^slot%d") then return true end
 end)
 
 --;; ---------- networking ----------
@@ -1584,7 +1663,7 @@ net.Receive("ZB_RockTheVote_end", function()
     elseif opt == "random" then
         MapVoteChat("Random map won. Next map: ", C.silver, PrettyName(map))
     else
-        MapVoteChat("Next map: ", C.silver, PrettyName(map))
+        MapVoteChat("Next map: ", C.silver, MapTitle(map))
     end
 end)
 

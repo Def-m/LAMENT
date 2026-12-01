@@ -12,7 +12,7 @@ local ZB_FORCE_LIMITED_MODE_POOL = true
 local ZB_FORCED_TEMP_MODE_WEIGHTS = {
         ["hmcd"] = 0.85,
         ["dm"] = 0.1,
-        ["tdm"] = 0.05,
+        ["vip"] = 0.05, -- VIP Escort (replaced Arena)
         ["riot"] = 0.05,
         ["criresp"] = 0.05
 }
@@ -22,15 +22,14 @@ local ZB_FORCED_MODE_POOL = {
         ["soe"] = true,
         ["improvision"] = true,
 	["gwars"] = true,
+	["vip"] = true, -- VIP Escort
 }
 local ZB_NO_BACK_TO_BACK_MODES = {
 	["dm"] = true,
-	["tdm"] = true,
+	["vip"] = true,
 	["riot"] = true,
 	["active_shooter"] = true
 }
-local ZB_HAS_CHANGELEVEL
-
 local function ZB_NormalizeModeKey(mode)
         if mode == "homicide/standard" or mode == "hmcd/standard" then return "standard" end
 
@@ -89,21 +88,34 @@ local function ZB_ResolveNextRound(round)
 	return round
 end
 
-local function ZB_HasChangeLevel()
-	if ZB_HAS_CHANGELEVEL == nil then
-		ZB_HAS_CHANGELEVEL = IsValid(ents.FindByClass( "trigger_changelevel" )[1])
-	end
-
-	return ZB_HAS_CHANGELEVEL
+-- LAMENT: map-locked modes (libraries/sh_mapmodes.lua). HL2 co-op owns the Half-Life 2 maps and
+-- battle royale owns its maps: on those maps nothing else runs, and those modes never run anywhere else.
+-- (co-op used to start on any map with a trigger_changelevel in it, HL2 or not)
+local function ZB_MapLockedMode()
+	local locked = zb.GetMapLockedMode and zb.GetMapLockedMode()
+	if locked and zb.modes[locked] then return locked end
 end
 
-hook.Add("InitPostEntity", "ZB_CacheChangeLevel", function()
-	ZB_HAS_CHANGELEVEL = IsValid(ents.FindByClass( "trigger_changelevel" )[1])
-end)
+local function ZB_IsLockedModeName(mode)
+	if not isstring(mode) or not zb.IsMapLockedModeName then return false end
+	return zb.IsMapLockedModeName(mode) or zb.IsMapLockedModeName(zb:GetMode(mode) or "")
+end
 
-hook.Add("PostCleanupMap", "ZB_CacheChangeLevel", function()
-	ZB_HAS_CHANGELEVEL = IsValid(ents.FindByClass( "trigger_changelevel" )[1])
-end)
+-- how many rounds before the map vote opens. Modes can set their own limit (battle royale: 3)
+-- or opt out (co-op goes chapter by chapter and has its own vote at the end of each chapter)
+local function ZB_RoundLimitReached()
+	local mode = CurrentRound()
+	if mode and mode.NoRoundLimitRTV then return false end
+	-- battle royale lets the winner screen and the round summary play out before the vote opens
+	if mode and mode.RTVAfterRoundEnd and zb.ROUND_STATE == 3 then return false end
+
+	local count = zb.Roundscount or 0
+	-- a mode's own limit (Danger Zone: 3 rounds) always applies, dev mode included
+	if mode and mode.RTVRoundLimit then return count >= mode.RTVRoundLimit end
+
+	if GetConVar("zb_dev"):GetBool() then return false end
+	return count > 15
+end
 
 local forcemodeconvar = CreateConVar("zb_forcemode", "random", nil, "Set force mode (set to 'random' to disable)")
 forcemodeconvar:SetString("random")
@@ -137,11 +149,17 @@ function zb:GetMode(round)
 end
 
 function CurrentRound()
-	if ZB_HasChangeLevel() then
-		zb.nextround = "coop"
-		zb.CROUND = zb.CROUND or "coop"
-		return zb.modes["coop"]
+	local locked = ZB_MapLockedMode()
+	if locked then
+		zb.nextround = locked
+		zb.CROUND = locked
+		zb.CROUND_MAIN = locked
+		zb.LASTCROUND = locked
+		return zb.modes[locked], locked
 	end
+
+	-- a map-locked mode was set on a map it doesn't belong to (admin menu, old queue): drop it
+	if ZB_IsLockedModeName(zb.CROUND) then zb.CROUND = nil end
 
         zb.CROUND = zb.CROUND or ZB_ResolveNextRound("hmcd")
 	if not zb.CROUND_MAIN or (zb.LASTCROUND != zb.CROUND) then
@@ -155,15 +173,36 @@ function CurrentRound()
 end
 
 function NextRound(round, direct)
-	if ZB_HasChangeLevel() then
-		zb.nextround = "coop"
-	else
-                zb.nextround = direct and round or ZB_ResolveNextRound(round)
+	local locked = ZB_MapLockedMode()
+	if locked then
+		zb.nextround = locked
+		return
 	end
+
+	-- co-op / battle royale only run on their own maps
+	if ZB_IsLockedModeName(round) then
+		round, direct = "hmcd", false
+	end
+
+        zb.nextround = direct and round or ZB_ResolveNextRound(round)
+end
+
+-- true when the map vote should open now (round limit, or enough !rtv votes between rounds).
+-- Modes can ask this from Intermission to skip their own pre-round setup when the vote is next.
+function zb.ShouldStartRTV()
+	if zb.RoundsLeft and zb.CROUND == "cstrike" then return false end
+	if ZB_RoundLimitReached() then return true end
+	return (player.GetCount() > 1) and zb.ROUND_STATE == 0 and zb.CheckRTVVotes and zb.CheckRTVVotes() or false
 end
 
 function zb:PreRound()
-	if ((((zb.Roundscount or 0) > 15) and !GetConVar("zb_dev"):GetBool()) or ( (player.GetCount() > 1) and zb.ROUND_STATE == 0 and zb.CheckRTVVotes() )) and !(zb.RoundsLeft and zb.CROUND == "cstrike") then
+	-- no new round while a map vote is open
+	if zb.votestarted then
+		zb.START_TIME = nil
+		return
+	end
+
+	if zb.ShouldStartRTV() then
 		zb.StartRTV(20)
 		zb.ROUND_STATE = 0
 		return
@@ -258,8 +297,9 @@ function zb:EndRoundThink()
 		if !zb.END_TIME then
 			zb.END_TIME = (CurTime() + (CurrentRound().end_time or 5))
 			if zb.nextround == "coop" and GetGlobalVar("coop_first_round_timer", 0) == 0 then
-
-				zb.END_TIME = (CurTime() + (GetConVar("zb_dev") and 5 or 60))
+				-- LAMENT: GetConVar() is always truthy, so this used to wait 5 seconds instead of 60
+				-- and anyone still loading the map missed the start of the co-op round
+				zb.END_TIME = (CurTime() + (GetConVar("zb_dev"):GetBool() and 5 or 60))
 				SetGlobalVar("coop_first_round_timer", zb.END_TIME)
 			end
 		end
@@ -968,6 +1008,16 @@ if SERVER then
 		local addToQueue = net.ReadBool() or false
 		if command ~= "setmode" and command ~= "setforcemode" then return end
 		if not isstring(modeKey) or not zb:GetMode(modeKey) then ply:ChatPrint("Invalid game mode") return end
+
+		local locked = ZB_MapLockedMode()
+		if locked then
+			ply:ChatPrint("This map only runs " .. (zb.modes[locked].PrintName or locked) .. ".")
+			return
+		end
+		if ZB_IsLockedModeName(modeKey) then
+			ply:ChatPrint((zb.modes[zb:GetMode(modeKey)].PrintName or modeKey) .. " only runs on its own maps. Pick it from the FEATURED row of the map vote.")
+			return
+		end
 
 		if !(ply:IsSuperAdmin() or ply:IsAdmin()) and not zb.modes[modeKey]:CanLaunch() then
 			ply:ChatPrint("This mode can't launch (No points or Is blocked): " .. modeKey)

@@ -1130,13 +1130,15 @@ hook.Add("InitPostEntity", "ffuckk", function()
 	physenv.SetPerformanceSettings(perf)
 end)
 
+-- LAMENT: weapon_hk_usp / weapon_ar15 / weapon_painkillers don't exist in REMORSE/JUDGE/LAMENT. Those
+-- replacements failed after the original item was already removed, so HL2 pistols (and NPC pistols) vanished.
 local TrackedEnts = {
 	["weapon_crowbar"]={"weapon_hg_crowbar"},
 	["weapon_stunstick"]={"weapon_pocketknife"},
-	["weapon_pistol"]={"weapon_hk_usp"},
+	["weapon_pistol"]={"weapon_usp"},
 	["weapon_357"]={"weapon_revolver2"},
 	["weapon_shotgun"]={"weapon_remington870"},
-	["weapon_crossbow"]={"weapon_ar15","weapon_mp7"},
+	["weapon_crossbow"]={"weapon_tx15","weapon_mp7"},
 	["weapon_ar2"]={"weapon_akm","weapon_m4a1"},
 	["weapon_smg1"]={"weapon_mp7"},
 	["weapon_slam"]={"weapon_hg_molotov_tpik"},
@@ -1157,7 +1159,7 @@ local TrackedEnts = {
 	["item_rpg_round"]={"*ammo*"},
 	["item_healthvial"]={"weapon_bandage_sh"},
 	["item_healthkit"]={"weapon_medkit_sh"},
-	["item_battery"]={"weapon_painkillers"},
+	["item_battery"]={"weapon_painkillers_tpik"},
 	["item_suit"]={"*ammo*"},
 	["weapon_alyxgun"] = {"weapon_smallconsumable","weapon_bigconsumable"},
 	["weapon_frag"] = {"weapon_hg_hl2nade_tpik"},
@@ -1169,7 +1171,7 @@ local TrackedEnts = {
 local TrackedEntsHalfLife = {
 	["weapon_crowbar"]={"weapon_hg_crowbar"},
 	["weapon_stunstick"]={"weapon_hg_stunstick"},
-	["weapon_pistol"]={"weapon_hk_usp"},
+	["weapon_pistol"]={"weapon_usp"},
 	["weapon_357"]={"weapon_revolver357"},
 	["weapon_shotgun"]={"weapon_spas12"},
 	["weapon_crossbow"]={"weapon_hg_crossbow"},
@@ -1196,7 +1198,7 @@ local TrackedEntsHalfLife = {
 	["item_rpg_round"]={"ent_ammo_rpg-7projectile"},
 	["item_healthvial"]={"weapon_bandage_sh","item_healthvial"},
 	["item_healthkit"]={"weapon_medkit_sh","item_healthkit"},
-	["item_battery"]={"weapon_painkillers","item_battery"},
+	["item_battery"]={"weapon_painkillers_tpik","item_battery"},
 	["item_suit"]={"item_suit"},
 	["ent_hmcd_mansion_cup"]={"weapon_hg_mug"},
 	["ent_hmcd_mansion_knife"]={"weapon_pocketknife"},
@@ -1266,6 +1268,18 @@ hook.Add( "OnEntityCreated", "ReplaceEnt", function( ent )
 		if not replacmentEnt or replacmentEnt == "" then return end
 		if not IsValid(ent) then return end
 
+		-- LAMENT: only swap when the replacement exists on this server; otherwise keep the original
+		replacmentEnt = hg.CanonicalWeaponClass and hg.CanonicalWeaponClass(replacmentEnt) or replacmentEnt
+		local npcOwner = ent.GetOwner and ent:GetOwner()
+		if IsValid(npcOwner) and npcOwner:IsNPC() and ent:GetClass() ~= "npc_grenade_frag" then
+			local npcList = TrackedEntsNpc[ entclass ]
+			local npcRepl = npcList and npcList[math.random(#npcList)]
+			npcRepl = npcRepl and hg.CanonicalWeaponClass and hg.CanonicalWeaponClass(npcRepl) or npcRepl
+			if not npcRepl or not weapons.GetStored(npcRepl) then return end
+		elseif not (weapons.GetStored(replacmentEnt) or scripted_ents.GetStored(replacmentEnt)) then
+			return
+		end
+
 		OverrideWeaponSpawn = true
 		local owner = ent.GetOwner and ent:GetOwner()
 		local entPos = ent:GetPos()
@@ -1281,6 +1295,7 @@ hook.Add( "OnEntityCreated", "ReplaceEnt", function( ent )
 
 		if owner and owner:IsNPC() and ent:GetClass() ~= "npc_grenade_frag" then
 			local replacmentEntNpc = TrackedEntsNpc[ entclass ][math.random( #TrackedEntsNpc[ entclass ] )]
+			replacmentEntNpc = hg.CanonicalWeaponClass and hg.CanonicalWeaponClass(replacmentEntNpc) or replacmentEntNpc
 			local cap = owner:CapabilitiesGet()
 			if bit.band(cap, CAP_USE_WEAPONS) != CAP_USE_WEAPONS then OverrideWeaponSpawn = false return end
 			owner:Give(replacmentEntNpc)
@@ -1832,7 +1847,9 @@ hook.Add("OnEntityCreated", "FunnySimfphys", function(ent)
 			pos = pos + vector_up * 10
 
 			if CurrentRound and CurrentRound().name == "coop" then
-				simfphys.SpawnVehicleSimple( "sim_fphys_jeep", pos, ang)
+				-- LAMENT: keep the real HL2 jeep in co-op. The maps' scripts drive the story with it, and the
+				-- simfphys swap errored here because REMORSE/JUDGE/LAMENT ship Glide, not simfphys.
+				return
 			else
 				local glide = ents.Create("gtav_blazer")
 				glide:SetPos(pos)

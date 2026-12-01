@@ -17,6 +17,11 @@ CLASS.CanEmitRNDSound = false
 
 local model = "models/gfreakman/gordonf_highpoly.mdl"
 
+-- LAMENT: gives a weapon plus spare magazines without erroring when the weapon isn't on this server
+local function GiveWithAmmo(ply, class, clips)
+    return hg.GiveWithAmmo(ply, class, clips)
+end
+
 local maxMorphine = 4
 local maxMedicine = 600
 local maxPower = 100
@@ -78,27 +83,26 @@ function CLASS.On(self, data)
     self:SetSubMaterial()
 
     if equipment then
+        -- LAMENT: weapon_hk_usp doesn't exist in REMORSE/JUDGE/LAMENT (it's weapon_usp). Giving it returned
+        -- NULL, the GiveAmmo after it errored, and Freeman spawned without the rest of his kit or the HEV suit.
         if equipment == "rebel" then
-            local wep = self:Give(math.random(2) == 1 and "weapon_osipr" or "weapon_akm")
-            self:GiveAmmo(wep:GetMaxClip1() * 3, wep:GetPrimaryAmmoType(), true)
+            GiveWithAmmo(self, math.random(2) == 1 and "weapon_osipr" or "weapon_akm", 3)
 
-            local wep = self:Give(math.random(2) == 1 and "weapon_hk_usp" or "weapon_revolver357")
-            self:GiveAmmo(wep:GetMaxClip1() * 3, wep:GetPrimaryAmmoType(), true)
+            GiveWithAmmo(self, math.random(2) == 1 and "weapon_usp" or "weapon_revolver357", 3)
 
             self:Give("weapon_hg_crowbar")
 
             self:Give("weapon_hg_gravitygun")
 
             local wep = self:Give("weapon_hg_hl2nade_tpik")
-            wep.count = 3
-            
+            if IsValid(wep) then wep.count = 3 end
+
             self:Give("weapon_hg_slam")
             self:Give("weapon_walkie_talkie")
         elseif equipment == "refugee" then
             if game.GetMap() ~= "d1_trainstation_06" then
                 if game.GetMap() ~= "d1_canals_01" then
-                    local wep = self:Give("weapon_hk_usp")
-                    self:GiveAmmo(wep:GetMaxClip1() * 3, wep:GetPrimaryAmmoType(), true)
+                    GiveWithAmmo(self, "weapon_usp", 3)
                 end
 
                 self:Give("weapon_hg_crowbar")

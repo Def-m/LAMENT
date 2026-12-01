@@ -104,13 +104,14 @@ local commander_submaterials = {
     ["models/player/group03/female_06.mdl"] = 0
 }
 
+-- LAMENT: weapon_doublebarrel, weapon_winchester and weapon_hk_usp don't exist in REMORSE/JUDGE/LAMENT
 local primary = {
-    "weapon_doublebarrel",
+    "weapon_mr43",
     "weapon_mp5",
     "weapon_mp7",
     "weapon_sks",
     "weapon_vpo136",
-    "weapon_winchester",
+    "weapon_toz106",
     "weapon_mts255",
     "weapon_mr43_short",
     "weapon_mr43",
@@ -124,7 +125,7 @@ local secondary = {
     "weapon_browninghp",
     "weapon_revolver357",
     "weapon_revolver2",
-    "weapon_hk_usp",
+    "weapon_usp",
     "weapon_glock17",
 }
 
@@ -186,11 +187,9 @@ function CLASS.GiveEquipment(self, class)
     
     local ply = self
     
-    local wep = ply:Give(primary[math.random(#primary)])
-    ply:GiveAmmo(wep:GetMaxClip1() * 2, wep:GetPrimaryAmmoType(), true)
+    hg.GiveWithAmmo(ply, primary[math.random(#primary)], 2)
 
-    local wep = ply:Give(secondary[math.random(#secondary)])
-    ply:GiveAmmo(wep:GetMaxClip1() * 2, wep:GetPrimaryAmmoType(), true)
+    hg.GiveWithAmmo(ply, secondary[math.random(#secondary)], 2)
 
     if class ~= "medic" then
         --local wep = ply:Give("weapon_hg_hl2nade_tpik")
@@ -221,7 +220,8 @@ end
 function CLASS.On(self, data)
     if CLIENT then return end
     
-    
+    -- (this used to be a global that kept its value between players)
+    local bNoEquipment
     if type(data) == "table" then
         bNoEquipment = data.bNoEquipment
     elseif type(data) == "boolean" then
