@@ -50,8 +50,8 @@ VIP_EVAC_VEHICLES = {
 zb = zb or {}
 zb.Points = zb.Points or {}
 local groups = {
-	VIP_Defenders = {"VIP: VIP and defender spawn", Color(60, 130, 255)},
-	VIP_Attackers = {"VIP: attacker spawn", Color(190, 35, 35)},
+	VIP_Defenders = {"VIP: VIP and SWAT spawn", Color(60, 130, 255)},
+	VIP_Attackers = {"VIP: anarchist spawn", Color(190, 35, 35)},
 	VIP_CallPoint = {"VIP: phone call point", Color(230, 210, 90)},
 	VIP_Evac = {"VIP: evac point", Color(90, 230, 120)},
 }
@@ -95,12 +95,12 @@ MODE.VIPKit = {
 }
 
 -- defenders and the evac team always get the SWAT armor and helmet
-MODE.DefenderArmor = {"vest_sobr3", "helmet_sobr1"} -- SOBR Kora-Kulon Armor III + SOBR LShZ-2DTM Helmet III
+MODE.DefenderArmor = {"vest_swat", "helmet_swat"} -- SWAT Ballistic Vest + SWAT Ballistic Helmet
 
 MODE.LoadoutRoles = {
 	defender = {
 		-- defenders always wear the SWAT vest and helmet (see MODE.DefenderArmor), so no armor to buy here
-		title = "DEFENDER",
+		title = "SWAT MEMBER",
 		maxPoints = 30,
 		convar = "lament_vip_defender_loadout",
 		items = With(medical, {
@@ -158,7 +158,7 @@ MODE.LoadoutRoles = {
 		},
 	},
 	attacker = {
-		title = "ATTACKER",
+		title = "ANARCHIST",
 		maxPoints = 30,
 		convar = "lament_vip_attacker_loadout",
 		items = With(medical, {

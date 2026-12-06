@@ -169,6 +169,20 @@ MODE.TypeNames = {
 	["improvision"] = "Improvision",
 }
 
+-- LAMENT intensities (the server picks one with SetGlobalString "HMCD_Intensity")
+MODE.IntensityInfo = {
+	interference = {
+		name = "Interference",
+		desc = "The police know of the plans and have arrived to stop the traitor before it's too late.",
+		color = Color(80, 120, 255),
+	},
+}
+MODE.InterferenceOfficer = {
+	name = "a Police Officer",
+	color = Color(80, 120, 255),
+	objective = "Stop the traitor before it's too late.",
+}
+
 MODE.TypeVariantNames = {
 	["standard"] = "Standard",
 	["soe"] = "State of Emergency (SOE)",
@@ -582,6 +596,13 @@ if lply:Team() == TEAM_SPECTATOR then return end
 
 	local Rolename = ( lply.isTraitor and MODE.TypeObjectives[MODE.Type].traitor.name ) or ( lply.isGunner and MODE.TypeObjectives[MODE.Type].gunner.name ) or MODE.TypeObjectives[MODE.Type].innocent.name
 
+	local intensity = MODE.IntensityInfo[GetGlobalString("HMCD_Intensity", "")]
+	local isOfficer = intensity and lply:GetNWBool("HMCD_InterferenceOfficer", false)
+	if isOfficer then
+		Rolename = MODE.InterferenceOfficer.name
+		ColorRole = MODE.InterferenceOfficer.color
+	end
+
 	local elements = {}
 
 	local function add(text, fontname, col, x, y, dir, delay, plx, notilt)
@@ -605,6 +626,15 @@ if lply:Team() == TEAM_SPECTATOR then return end
 
 	local cur_y = sh * 0.5
 	local stack_delay = 1.1
+
+	if intensity then
+		cur_y = cur_y + ScreenScale(20)
+		add("Intensity: " .. intensity.name, "ZB_HomicideMedium", intensity.color, sw * 0.5, cur_y, "right", stack_delay, 1.05)
+		stack_delay = stack_delay + 0.15
+		cur_y = cur_y + ScreenScale(15)
+		add(intensity.desc, "ZB_HomicideMedium", Color(200, 200, 200), sw * 0.5, cur_y, "right", stack_delay, 1.05)
+		stack_delay = stack_delay + 0.15
+	end
 
 	if(lply.SubRole and lply.SubRole != "")then
 		cur_y = cur_y + ScreenScale(20)
@@ -670,6 +700,10 @@ if lply:Team() == TEAM_SPECTATOR then return end
 		Objective = "You are equipped with nothing. Help the other Executioners win."
 	end
 
+	if isOfficer then
+		Objective = MODE.InterferenceOfficer.objective
+	end
+
 	--; WARNING Traitor's objective is not lined up with SubRole's
 	if(!MODE.RoleEndedChosingState)then
 		Objective = "Round is starting..."
@@ -693,7 +727,7 @@ if lply:Team() == TEAM_SPECTATOR then return end
 			end
 		end
 
-		local pose = lply.isTraitor and "armed" or (lply.isGunner and "salute") or "scared"
+		local pose = lply.isTraitor and "armed" or ((lply.isGunner or isOfficer) and "salute") or "scared"
 
 		hg.RoundIntro.Sync({
 			key = StartTime,
@@ -707,12 +741,12 @@ if lply:Team() == TEAM_SPECTATOR then return end
 			extra = extra,
 			objective = Objective,
 			pose = pose,
-			roleKind = lply.isTraitor and "killer" or (lply.isGunner and "protector") or "victim",
+			roleKind = lply.isTraitor and "killer" or ((lply.isGunner or isOfficer) and "protector") or "victim",
 			-- LAMENT role reveal sounds (sound/lam/), four copies on top of each other for extra volume
 			-- (1.0 is the most a single sound can be played at). The judge one starts 2 seconds in.
 			sound = (function()
-				local snd = lply.isTraitor and "lament/lam_executioner.mp3" or (lply.isGunner and "lament/lam_judge.mp3") or "lament/lam_victim.mp3"
-				local start = (lply.isTraitor and 3) or (lply.isGunner and 2) or 0
+				local snd = lply.isTraitor and "lament/lam_executioner.mp3" or ((lply.isGunner or isOfficer) and "lament/lam_judge.mp3") or "lament/lam_victim.mp3"
+				local start = (lply.isTraitor and 3) or ((lply.isGunner or isOfficer) and 2) or 0
 				local hit = { snd, volume = 1, start = start, file = true }
 				return { hit, hit, hit, hit }
 			end)(),

@@ -451,7 +451,7 @@ MODE.Types.standard = {
 		
 		GiveLessLethal(ply, 3)
 
-		hg.AddArmor(ply, {"vest2"})
+		hg.AddArmor(ply, {"vest_police"})
 
 		local hands = ply:Give("weapon_hands_sh")
 		ply:SetActiveWeapon( hands )
@@ -584,7 +584,7 @@ MODE.Types.wildwest = {
 
 		GiveLessLethal(ply, 3)
 
-		hg.AddArmor(ply, {"vest2"})
+		hg.AddArmor(ply, {"vest_police"})
 
 		local hands = ply:Give("weapon_hands_sh")
 		ply:SetActiveWeapon( hands )
@@ -658,7 +658,7 @@ MODE.Types.gunfreezone = {
 
 		GiveLessLethal(ply, 3)
 
-		hg.AddArmor(ply, {"vest2"})
+		hg.AddArmor(ply, {"vest_police"})
 
 		local hands = ply:Give("weapon_hands_sh")
 		ply:SetActiveWeapon( hands )
@@ -861,6 +861,76 @@ MODE.Types.improvision = {
 	SkillIssue = MODE.Types.standard.SkillIssue,
 }
 
+--\\ LAMENT: intensities
+-- an extra twist rolled on top of the round type at the start of each round (at most one per round).
+-- Chance: chance per round. DisabledTypes: round types it never happens on.
+MODE.Intensities = {
+	interference = {
+		PrintName = "Interference",
+		Chance = 0.35,
+		DisabledTypes = {improvision = true, suicidelunatic = true},
+	},
+}
+MODE.Intensity = MODE.Intensity or ""
+MODE.ForcedIntensity = MODE.ForcedIntensity or nil
+
+local INTERFERENCE_COLOR = Color(15, 15, 255)
+local INTERFERENCE_SWAT_DELAY = 60 -- seconds between the last officer going down and SWAT arriving
+
+local function SetIntensity(name)
+	MODE.Intensity = name or ""
+	SetGlobalString("HMCD_Intensity", MODE.Intensity)
+end
+
+local function RollIntensity(roundType)
+	local forced = MODE.ForcedIntensity
+	MODE.ForcedIntensity = nil
+	if forced then return forced ~= "none" and forced or "" end
+
+	for name, info in pairs(MODE.Intensities) do
+		if info.DisabledTypes and info.DisabledTypes[roundType] then continue end
+		if name == "interference" and not (MODE.Types[roundType] and MODE.Types[roundType].PoliceAllowed) then continue end
+		if math.random() < (info.Chance or 0) then return name end
+	end
+	return ""
+end
+
+-- Interference: some of the innocents start the round as police officers
+local function PickInterferenceOfficers()
+	local candidates = {}
+	for _, ply in player.Iterator() do
+		if ply.isTraitor or ply:Team() == TEAM_SPECTATOR then continue end
+		candidates[#candidates + 1] = ply
+	end
+
+	-- keep at least a vigilante and one innocent around
+	if #candidates < 3 then return 0 end
+
+	local count = math.Clamp(math.floor(#candidates / 4), 1, 4)
+	local picked = 0
+	for _, ply in RandomPairs(candidates) do
+		if picked >= count then break end
+		ply.isPolice = true
+		ply:SetNWBool("HMCD_InterferenceOfficer", true)
+		picked = picked + 1
+	end
+	return picked
+end
+
+-- superadmin: hmcd_force_intensity <interference|none> applies to the next round
+concommand.Add("hmcd_force_intensity", function(ply, _, args)
+	if IsValid(ply) and not ply:IsSuperAdmin() then return end
+	local name = string.lower(args[1] or "")
+	local function Reply(msg) if IsValid(ply) then ply:ChatPrint(msg) else print(msg) end end
+	if name ~= "none" and not MODE.Intensities[name] then
+		Reply("Usage: hmcd_force_intensity <" .. table.concat(table.GetKeys(MODE.Intensities), "|") .. "|none>")
+		return
+	end
+	MODE.ForcedIntensity = name
+	Reply("Next homicide round intensity: " .. name)
+end)
+--//
+
 util.AddNetworkString("HMCD_RoundStart")
 util.AddNetworkString("HMCD_RoundBeginSound")
 util.AddNetworkString("HMCD_SetNextTraitorRole")
@@ -927,6 +997,7 @@ function MODE:Intermission()
 		ply.MainTraitor = false
 		ply.SubRole = nil
 		ply.Profession = nil
+		ply:SetNWBool("HMCD_InterferenceOfficer", false)
 
 		ply:SetupTeam(0)
 
@@ -1041,7 +1112,17 @@ function MODE:Intermission()
 	self.PoliceSpawned = false
 	self.PoliceAllowed = self.Types[self.Type].PoliceAllowed
 
-	if self.PoliceAllowed then
+	-- LAMENT intensity
+	local intensity = RollIntensity(self.Type)
+	if intensity == "interference" and PickInterferenceOfficers() == 0 then intensity = "" end
+	SetIntensity(intensity)
+
+	if intensity == "interference" then
+		-- the police are already here: no regular police arrival, SWAT only comes once they're all down
+		self.PoliceAllowed = true
+		self.PoliceSpawned = true
+		self:ClearBackupTimer()
+	elseif self.PoliceAllowed then
 		self:SetBackupTimer(self.Type == "soe" and "SWAT" or "POLICE", self.saved.PoliceTime)
 	else
 		self:ClearBackupTimer()
@@ -1230,7 +1311,40 @@ MODE.swatDeployed = MODE.swatDeployed or false
 MODE.spawnedPoliceCount = MODE.spawnedPoliceCount or 0
 MODE.roundStartType = MODE.roundStartType or nil
 
+-- Interference: once no officer is left standing, SWAT is called in (once per round)
+function MODE:InterferenceThink()
+	if self.swatDeployed then return end
+	if MODE.StartRoundTime and CurTime() - MODE.StartRoundTime < 5 then return end -- officers are still spawning in
+
+	for _, ply in player.Iterator() do
+		if ply.isPolice and ply:Alive() and not (ply.organism and ply.organism.incapacitated) and not ply:GetNetVar("handcuffed", false) then
+			return
+		end
+	end
+
+	self.swatDeployed = true
+	self:SetBackupTimer("SWAT", CurTime() + INTERFERENCE_SWAT_DELAY)
+	PrintMessage(HUD_PRINTTALK, "The officers have gone silent. SWAT is on the way.")
+
+	timer.Create("HMCDSpawnSWAT", INTERFERENCE_SWAT_DELAY, 1, function()
+		if zb.ROUND_STATE ~= 1 or not MODE or MODE.Intensity ~= "interference" then return end
+
+		local count = math.min(#MODE:GetActivePlayers(), 5)
+		MODE:ClearBackupTimer()
+		if count <= 0 then return end
+
+		PrintMessage(HUD_PRINTTALK, "SWAT team incoming!")
+		EmitSound("snd_jack_hmcd_heli2.mp3", vector_origin, 0, CHAN_AUTO, 1, 125, 0, 100)
+		MODE:SpawnForce("swat", count)
+	end)
+end
+
 function MODE:RoundThink()
+	if MODE.Intensity == "interference" then
+		self:InterferenceThink()
+		return
+	end
+
 	if not self.PoliceAllowed then return end
 
 	if self.Type ~= "soe" and not self.PoliceSpawned and self.saved.PoliceTime < CurTime() then
@@ -1364,7 +1478,7 @@ function MODE:EquipSWAT(ply, index)
 	local gun = ply:Give("weapon_taser")
 	ply:GiveAmmo(gun:GetMaxClip1() * 3, gun:GetPrimaryAmmoType(),true)
 
-	hg.AddArmor(ply, {"helmet6", "vest8", tbl_Random({"mask1", "mask2", "nightvision1"})})
+	hg.AddArmor(ply, {"helmet_swat", "vest_swat", tbl_Random({"mask1", "mask2", "nightvision1"})})
 
     local inv = ply:GetNetVar("Inventory") or {}
     inv["Weapons"] = inv["Weapons"] or {}
@@ -1632,8 +1746,10 @@ function MODE:EndRound()
 		ply.MainTraitor = false
 		ply.SubRole = nil
 		ply.Profession = nil
+		ply:SetNWBool("HMCD_InterferenceOfficer", false)
 	end
-	
+	SetIntensity("")
+
 	if(not winner)then
 		net.Start("hmcd_roundend")
 			net.WriteUInt(#traitors, MODE.TraitorExpectedAmtBits)
@@ -1885,7 +2001,7 @@ function MODE.SpawnPlayers(spawn_with_subroles)
     local gunner_found = false
 
     for i, ply in RandomPairs(player.GetAll()) do
-        if ply.isTraitor or ply.isGunner or ply:Team() == TEAM_SPECTATOR then continue end
+        if ply.isTraitor or ply.isGunner or ply.isPolice or ply:Team() == TEAM_SPECTATOR then continue end
         if math.random(100) > (ply.Karma or 100) then continue end
 
         ply.isGunner = true
@@ -1895,7 +2011,7 @@ function MODE.SpawnPlayers(spawn_with_subroles)
 
     if(not gunner_found)then
         for i,ply in RandomPairs(player.GetAll()) do
-            if ply.isTraitor or ply.isGunner or ply:Team() == TEAM_SPECTATOR then continue end
+            if ply.isTraitor or ply.isGunner or ply.isPolice or ply:Team() == TEAM_SPECTATOR then continue end
 
             ply.isGunner = true
             break
@@ -1923,7 +2039,7 @@ function MODE.SpawnPlayers(spawn_with_subroles)
             end
 
             for _, ply in RandomPairs(player.GetAll()) do
-                if(ply:Team() != TEAM_SPECTATOR)then
+                if(ply:Team() != TEAM_SPECTATOR and !ply.isPolice)then
                     if((math.random(100) <= (ply.Karma or 100)) and (math.random(1, 3) == 1 or (!ply.isTraitor and !ply.isGunner)))then
                         local profession_key, profession = hg.WeightedRandomSelect(professions_possible)
                         professions_possible[profession_key][1] = professions_possible[profession_key][1] / 2
@@ -1940,7 +2056,7 @@ function MODE.SpawnPlayers(spawn_with_subroles)
 
             if(professions_count_to_satisfy > 0)then
                 for _, ply in RandomPairs(player.GetAll()) do
-                    if(ply:Team() != TEAM_SPECTATOR and !ply.Profession)then
+                    if(ply:Team() != TEAM_SPECTATOR and !ply.Profession and !ply.isPolice)then
                         local profession_key, profession = hg.WeightedRandomSelect(professions_possible)
                         professions_possible[profession_key][1] = professions_possible[profession_key][1] / 2
                         ply.Profession = profession
@@ -1957,6 +2073,7 @@ function MODE.SpawnPlayers(spawn_with_subroles)
 
 
     local all_players = player.GetAll()
+    local officer_basepos, officer_index = nil, 0 -- Interference: the officers arrive together
     for idx, current_ply in player.Iterator() do
         if(current_ply:Team() != TEAM_SPECTATOR)then
             current_ply.SubRole = nil
@@ -2098,8 +2215,19 @@ function MODE.SpawnPlayers(spawn_with_subroles)
                 end
             end
 
+            if current_ply.isPolice and MODE.Intensity == "interference" then
+                officer_index = officer_index + 1
+                if not officer_basepos then
+                    officer_basepos = zb:GetRandomSpawn()
+                    if officer_basepos then current_ply:SetPos(officer_basepos) end
+                else
+                    hg.tpPlayer(officer_basepos, current_ply, officer_index)
+                end
+                MODE.Types.standard.PoliceEquipment(current_ply)
+            end
+
             local hands = current_ply:Give("weapon_hands_sh")
-            current_ply:SetActiveWeapon(hands)
+            current_ply:SetActiveWeapon(IsValid(hands) and hands or current_ply:GetWeapon("weapon_hands_sh"))
             current_ply:SetNetVar("flashlight", false)
 
             local this_player = current_ply
@@ -2175,7 +2303,9 @@ function MODE.SpawnPlayers(spawn_with_subroles)
                 net.Send(this_player)
 
                 local role = MODE.Roles[MODE.Type][(this_player.isTraitor and "traitor") or (this_player.isGunner and "gunner") or "innocent"]
-                if role then
+                if this_player.isPolice and MODE.Intensity == "interference" then
+                    zb.GiveRole(this_player, "Police Officer", INTERFERENCE_COLOR)
+                elseif role then
                     zb.GiveRole(this_player, role.name, role.color)
                 end
             end)

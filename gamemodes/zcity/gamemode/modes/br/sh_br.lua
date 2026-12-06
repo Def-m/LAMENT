@@ -11,13 +11,13 @@ local MODE = MODE
 
 MODE.name = "br"
 MODE.PrintName = "Danger Zone"
-MODE.Description = "Pick where you land, loot up and outlast the gas. Last one standing wins."
+MODE.Description = "Pick where you spawn, loot up and stay inside the forcefield. Last one standing wins."
 MODE.Chance = 0 -- never rolled at random: the round system forces it on its own maps
 
 MODE.ROUND_TIME = 1500 -- safety net, the gas closes completely long before this
 MODE.start_time = 3 -- only the empty first round on a fresh map uses this; the pre-flight countdown sets its own time
 MODE.end_time = 10
-MODE.IntroDuration = 6
+MODE.IntroDuration = 0 -- no round intro: straight to picking a spawn
 
 MODE.RTVRoundLimit = 3 -- the map vote opens after 3 rounds
 MODE.RTVExtendRounds = 2 -- "Extend map" plays 2 more

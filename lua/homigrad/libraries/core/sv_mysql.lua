@@ -543,6 +543,11 @@ end
 -- A function to query the MySQL database.
 function mysql:RawQuery(query, callback, flags, ...)
 	if (self.module == "mysqloo") then
+		if (!self.connection) then
+			ErrorNoHalt(string.format("[mysql] Not connected, query skipped: %s\n", query))
+			return
+		end
+
 		local queryObj = self.connection:query(query)
 
 		queryObj:setOption(mysqloo.OPTION_NAMED_FIELDS)
@@ -626,6 +631,12 @@ end
 
 -- A function to set the module that should be used.
 function mysql:SetModule(moduleName)
+	-- LAMENT: no mysqloo binary on this server -> use the built in sqlite instead of erroring
+	if (moduleName == "mysqloo" and !istable(mysqloo) and !util.IsBinaryModuleInstalled("mysqloo")) then
+		MsgC(Color(255, 180, 40), "[mysql] mysqloo module not installed, falling back to sqlite.\n")
+		moduleName = "sqlite"
+	end
+
 	self.module = moduleName
 end
 

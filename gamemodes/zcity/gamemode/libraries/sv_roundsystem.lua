@@ -296,12 +296,6 @@ function zb:EndRoundThink()
 	if zb.ROUND_STATE == 3 then
 		if !zb.END_TIME then
 			zb.END_TIME = (CurTime() + (CurrentRound().end_time or 5))
-			if zb.nextround == "coop" and GetGlobalVar("coop_first_round_timer", 0) == 0 then
-				-- LAMENT: GetConVar() is always truthy, so this used to wait 5 seconds instead of 60
-				-- and anyone still loading the map missed the start of the co-op round
-				zb.END_TIME = (CurTime() + (GetConVar("zb_dev"):GetBool() and 5 or 60))
-				SetGlobalVar("coop_first_round_timer", zb.END_TIME)
-			end
 		end
 		
 		zb.SHOULD_FADE = zb.SHOULD_FADE != nil and zb.SHOULD_FADE or true

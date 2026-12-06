@@ -468,33 +468,63 @@ end)
 
 util.AddNetworkString("open_guilt_menu")
 util.AddNetworkString("forgive_player")
+util.AddNetworkString("forgive_all")
 
-net.Receive("open_guilt_menu",function(len, ply)
-    if ply:Alive() then return end
-    local tbl = zb.HarmDoneKarma[ply] or {}
+-- everyone who cost karma by hurting ply this round, with what they'd get back and how badly they hurt them
+local function SendGuiltMenu(ply)
+    local list = {}
+    for attacker, karmaLoss in pairs(zb.HarmDoneKarma[ply] or {}) do
+        if IsValid(attacker) and attacker:IsPlayer() and attacker ~= ply and karmaLoss > 0.01 then
+            local harm = zb.HarmDone[ply] and zb.HarmDone[ply][attacker] or 0
+            list[#list + 1] = {attacker, karmaLoss, harm}
+            if #list >= 255 then break end
+        end
+    end
+
     net.Start("open_guilt_menu")
     net.WriteFloat(ply.Karma or 100)
-    net.WriteTable(tbl)
+    net.WriteUInt(#list, 8)
+    for _, e in ipairs(list) do
+        net.WriteEntity(e[1])
+        net.WriteFloat(e[2])
+        net.WriteFloat(e[3])
+    end
     net.Send(ply)
-    //current round guilt
+end
+
+local function Forgive(ply, attacker)
+    if not IsValid(attacker) or not attacker:IsPlayer() or attacker == ply then return end
+    local harmed = zb.HarmDoneKarma[ply]
+    local karmaBack = harmed and harmed[attacker]
+    if not karmaBack or karmaBack <= 0 then return end
+
+    attacker.Karma = math.Clamp((attacker.Karma or 100) + karmaBack, -60, zb.MaxKarma)
+    attacker:SetNetVar("Karma", attacker.Karma)
+    attacker.KarmaLostThisRound = math.max((attacker.KarmaLostThisRound or 0) - karmaBack, 0)
+
+    harmed[attacker] = 0
+    if zb.HarmDone[ply] then zb.HarmDone[ply][attacker] = 0 end
+end
+
+net.Receive("open_guilt_menu", function(len, ply)
+    if ply:Alive() then return end
+    if (ply.GuiltMenuNext or 0) > CurTime() then return end
+    ply.GuiltMenuNext = CurTime() + 0.3
+    SendGuiltMenu(ply)
 end)
 
 net.Receive("forgive_player", function(len, ply)
-    local ent = net.ReadEntity()
-    if not IsValid(ent) or not zb.HarmDoneKarma[ply] then return end
-    local harm = zb.HarmDoneKarma[ply][ent]
-    if not harm then return end
+    if (ply.GuiltForgiveNext or 0) > CurTime() then return end
+    ply.GuiltForgiveNext = CurTime() + 0.1
+    Forgive(ply, net.ReadEntity())
+    SendGuiltMenu(ply)
+end)
 
-    ent.Karma = math.Clamp(ent.Karma + harm, 0, zb.MaxKarma)
-    ent:SetNetVar("Karma",ent.Karma)
-    //ent:guilt_SetValue((ent.Karma or 100))
-
-    zb.HarmDone[ply][ent] = 0
-    zb.HarmDoneKarma[ply][ent] = 0
-    net.Start("open_guilt_menu")
-    net.WriteFloat(ply.Karma or 100)
-    net.WriteTable(zb.HarmDoneKarma[ply])
-    net.Send(ply)
+net.Receive("forgive_all", function(len, ply)
+    if (ply.GuiltForgiveNext or 0) > CurTime() then return end
+    ply.GuiltForgiveNext = CurTime() + 0.3
+    for attacker in pairs(zb.HarmDoneKarma[ply] or {}) do Forgive(ply, attacker) end
+    SendGuiltMenu(ply)
 end)
 
 hook.Add("Player Spawn", "GuiltKnown",function(ply)

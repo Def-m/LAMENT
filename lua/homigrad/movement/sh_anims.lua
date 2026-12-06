@@ -42,6 +42,8 @@ end
 	}
 
 	hook.Add( "CalcMainActivity", "RunningAnim", function(ply, vel)
+		-- a custom animation (kicks etc.) is playing: let it win over the run cycle
+		if ply:GetNWString("hg_CustomAnim", "") ~= "" then return end
 		local wep = IsValid(ply:GetActiveWeapon()) and ply:GetActiveWeapon()
 		local isAmputated = ply:IsBerserk() and ply.organism and (ply.organism.llegamputated or ply.organism.rlegamputated)
 		local speed = vel:Length()

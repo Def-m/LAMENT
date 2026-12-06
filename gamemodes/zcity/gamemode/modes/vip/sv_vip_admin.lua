@@ -99,3 +99,48 @@ net.Receive("vip_setup_action", function(_, ply)
 
 	SendMenu(ply)
 end)
+
+-- vip_autopoints: works out good VIP points for the current map (the same way a round does when the
+-- map has none) and saves them as admin points, so they can be checked with vip_setup and moved or
+-- removed by hand. Replaces this map's existing VIP points.
+concommand.Add("vip_autopoints", function(ply)
+	if IsValid(ply) and not ply:IsSuperAdmin() then
+		ply:ChatPrint("Only superadmins can do that.")
+		return
+	end
+	local function Say(msg) if IsValid(ply) then ply:ChatPrint(msg) else print(msg) end end
+
+	local settings = MODE:LoadSettings()
+	MODE.EvacType = settings.evacType
+	MODE.EvacVehicle = settings.vehicle
+
+	for _, group in ipairs(VIP_POINT_GROUPS) do zb.RemoveMapPoint(group, nil, true, true) end
+
+	local found = {VIP_Defenders = {}, VIP_Attackers = {}, VIP_CallPoint = {}, VIP_Evac = {}}
+	local function Add(group, pos, ang)
+		if not isvector(pos) then return end
+		for _, p in ipairs(found[group]) do
+			if p.pos:DistToSqr(pos) < 300 * 300 then return end
+		end
+		table.insert(found[group], {pos = pos, ang = ang or Angle(0, 0, 0)})
+	end
+
+	local layout
+	for _ = 1, 4 do
+		layout = MODE:BuildLayout()
+		Add("VIP_Defenders", layout.defend)
+		Add("VIP_Attackers", layout.attack)
+		for _, cell in ipairs(layout.cells) do Add("VIP_CallPoint", cell) end
+		Add("VIP_Evac", layout.evac, layout.evacAng)
+	end
+
+	for group, points in pairs(found) do
+		for _, point in ipairs(points) do zb.CreateMapPoint(group, point, true) end
+	end
+
+	Say(string.format("VIP points for %s: %d VIP/SWAT spawns, %d anarchist spawns, %d call points, %d evac points (%s, %d usable spots).",
+		game.GetMap(), #found.VIP_Defenders, #found.VIP_Attackers, #found.VIP_CallPoint, #found.VIP_Evac,
+		layout and layout.nav and "navmesh" or "no navmesh", layout and layout.spotCount or 0))
+	Say("Check them with vip_setup. Clear a group there to go back to automatic picking for it.")
+	if IsValid(ply) then SendMenu(ply) end
+end)

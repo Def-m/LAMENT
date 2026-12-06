@@ -14,9 +14,9 @@ local ROLE_COLORS = {
 }
 local ROLE_NAMES = {
 	VIP = "VIP",
-	Defender = "VIP Defender",
+	Defender = "SWAT Member",
 	Reinforcement = "Evac Team",
-	Attacker = "Attacker",
+	Attacker = "Anarchist",
 }
 
 --\\ helpers
@@ -68,18 +68,6 @@ local function PointPositions(group)
 	return result
 end
 
--- every place a player could normally spawn on this map, used when a VIP point group is empty
-local function SpawnCandidates()
-	local result = {}
-	for _, point in ipairs(PointPositions("RandomSpawns")) do result[#result + 1] = point.pos end
-	if #result == 0 then
-		for _, class in ipairs({"info_player_start", "info_player_deathmatch", "info_player_counterterrorist", "info_player_terrorist", "info_player_combine", "info_player_rebel"}) do
-			for _, ent in ipairs(ents.FindByClass(class)) do result[#result + 1] = ent:GetPos() end
-		end
-	end
-	return result
-end
-
 --\ reachable spots
 -- objectives used to land wherever the farthest spawn entity was, which on a lot of maps is a
 -- roof, a sealed room or the sky. Everything is now checked to be on the floor, with room to
@@ -98,59 +86,6 @@ local function Standable(pos)
 	return not tr.Hit and not tr.StartSolid
 end
 
--- floor spots on every navmesh area you can walk to from `from`
-local function ReachableNavSpots(from)
-	if not (navmesh and navmesh.IsLoaded and navmesh.IsLoaded()) then return end
-	local start = navmesh.GetNearestNavArea(from, false, 2000, false, true)
-	if not start then return end
-
-	local seen, queue, head, spots = {[start:GetID()] = true}, {start}, 1, {}
-	while head <= #queue and head <= 30000 do
-		local area = queue[head]
-		head = head + 1
-		if not area:IsUnderwater() and area:GetSizeX() >= 48 and area:GetSizeY() >= 48 then
-			local pos = Ground(area:GetCenter())
-			if pos and Standable(pos) then spots[#spots + 1] = pos end
-		end
-		for _, nextArea in ipairs(area:GetAdjacentAreas()) do
-			local id = nextArea:GetID()
-			if not seen[id] then
-				seen[id] = true
-				queue[#queue + 1] = nextArea
-			end
-		end
-	end
-	return #spots > 0 and spots or nil
-end
-
-local function GroundedSpots(list)
-	local result = {}
-	for _, pos in ipairs(list) do
-		local ground = Ground(pos)
-		if ground and Standable(ground) then result[#result + 1] = ground end
-	end
-	return result
-end
-
--- a spot far from `from`, kept away from `avoid`. Picks at random from the best third rather than
--- the single farthest spot, since the very edge of a map is where the unreachable places are
-local function PickFar(candidates, from, avoid, avoidDist)
-	local scored = {}
-	for _, pos in ipairs(candidates) do
-		local score = 0
-		for _, other in ipairs(from) do score = score + math.sqrt(pos:DistToSqr(other)) end
-		if avoid then
-			for _, other in ipairs(avoid) do
-				if pos:DistToSqr(other) < avoidDist * avoidDist then score = score * 0.25 end
-			end
-		end
-		scored[#scored + 1] = {pos = pos, score = score}
-	end
-	if #scored == 0 then return end
-	table.sort(scored, function(a, b) return a.score > b.score end)
-	return scored[math.random(math.max(1, math.ceil(#scored * 0.35)))].pos
-end
-
 local function PickPoint(group, fallback)
 	local points = PointPositions(group)
 	if #points > 0 then
@@ -158,6 +93,447 @@ local function PickPoint(group, fallback)
 		return Ground(point.pos) or point.pos, point.ang
 	end
 	return fallback, nil
+end
+
+--\\ map analysis
+-- Where things go on maps nobody has set up by hand.
+-- The old picker used the map's spawn entities and the farthest navmesh areas, which on a lot of
+-- maps means one spawn room for both teams, or objectives on roofs, ledges, in the skybox gap or
+-- behind sealed doors. Now:
+--  * every point any mode saved for this map (loot, TDM / CRI / riot spawns, random spawns...) counts
+--    as an "anchor": a spot a person already chose inside the playable area. With the map's own spawn
+--    entities, those are the backbone of everything VIP picks.
+--  * with a navmesh, the walkable floor near those anchors fills the gaps, and every distance is a
+--    WALKING distance (Dijkstra over the navmesh) that won't climb ledges a player can't climb.
+--  * team spawns reuse the map's own opposing team spawns when it has them.
+--  * call areas sit in the middle band of the walk (not at the far edges), spread apart, away from
+--    the anarchist spawn. The evac sits past them, away from both spawns, and for a vehicle it needs
+--    open flat ground (and open sky for the helicopter).
+-- Admin-placed VIP points (vip_setup) still always win.
+local SPAWN_CLASSES = {"info_player_start", "info_player_deathmatch", "info_player_counterterrorist", "info_player_terrorist", "info_player_combine", "info_player_rebel"}
+local SKIP_GROUPS = {Example = true, VIP_CallPoint = true, VIP_Evac = true, VIP_Defenders = true, VIP_Attackers = true}
+local TEAM_PAIRS = {
+	{"HMCD_TDM_CT", "HMCD_TDM_T"},
+	{"HMCD_CRI_CT", "HMCD_CRI_T"},
+	{"RIOT_TDM_LAW", "RIOT_TDM_RIOTERS"},
+	{"HMCD_ARENA_CT", "HMCD_ARENA_T"},
+}
+local MAX_STEP_UP = 58          -- higher than this between two nav areas isn't walkable
+local NAV_FILL_RANGE = 900      -- navmesh floor this close to an anchor counts as playable
+local MIN_TEAM_SPAWN_GAP = 1200 -- the two team spawns are never closer than this (when the map allows)
+
+local function HasNav()
+	return navmesh and navmesh.IsLoaded and navmesh.IsLoaded() and navmesh.GetNavAreaCount() > 0
+end
+
+local function OpenBox(pos, half, height)
+	local tr = util.TraceHull({start = pos + Vector(0, 0, 6), endpos = pos + Vector(0, 0, 6), mins = Vector(-half, -half, 0), maxs = Vector(half, half, height), mask = MASK_PLAYERSOLID})
+	return not tr.Hit and not tr.StartSolid
+end
+
+local function SkyAbove(pos)
+	local tr = util.TraceLine({start = pos + Vector(0, 0, 64), endpos = pos + Vector(0, 0, 6000), mask = MASK_SOLID_BRUSHONLY})
+	return tr.HitSky or not tr.Hit
+end
+
+-- puts a spot on walkable floor. With a navmesh it has to be on (or right next to) a nav area.
+local function Snap(pos, useNav)
+	if useNav then
+		local area = navmesh.GetNearestNavArea(pos, false, 200, false, true)
+		if not area or area:IsUnderwater() then return end
+		local onArea = area:GetClosestPointOnArea(pos)
+		if not onArea or math.abs(onArea.z - pos.z) > 100 then return end
+		local ground = Ground(onArea)
+		if ground and Standable(ground) then return ground, area end
+		return
+	end
+	local ground = Ground(pos)
+	if ground and Standable(ground) then return ground end
+end
+
+local function RawAnchorPositions()
+	local list = {}
+	for group in pairs(zb.Points or {}) do
+		if SKIP_GROUPS[group] then continue end
+		for _, point in ipairs(zb.GetMapPoints(group) or {}) do
+			if istable(point) and isvector(point.pos) then list[#list + 1] = point.pos end
+		end
+	end
+	for _, class in ipairs(SPAWN_CLASSES) do
+		for _, ent in ipairs(ents.FindByClass(class)) do list[#list + 1] = ent:GetPos() end
+	end
+	return list
+end
+
+local function AddSpot(spots, grid, pos, area, anchor)
+	local key = math.floor(pos.x / 64) .. ":" .. math.floor(pos.y / 64) .. ":" .. math.floor(pos.z / 64)
+	if grid[key] then
+		if anchor then grid[key].anchor = true end
+		return
+	end
+	local spot = {pos = pos, area = area, anchor = anchor, sky = SkyAbove(pos)}
+	grid[key] = spot
+	spots[#spots + 1] = spot
+end
+
+local layoutCache = {}
+
+-- every usable spot on the map: {pos, area (nav), anchor (hand placed / spawn entity), sky}
+local function MapSpots()
+	local raw = RawAnchorPositions()
+	local cacheKey = game.GetMap() .. "#" .. #raw .. "#" .. (HasNav() and navmesh.GetNavAreaCount() or 0)
+	if layoutCache.key == cacheKey then return layoutCache.spots, layoutCache.useNav end
+
+	local function Build(useNav)
+		local spots, grid, anchors = {}, {}, {}
+		for _, pos in ipairs(raw) do
+			local ground, area = Snap(pos, useNav)
+			if ground then
+				AddSpot(spots, grid, ground, area, true)
+				anchors[#anchors + 1] = ground
+			end
+		end
+
+		if useNav and #anchors > 0 then
+			-- walkable floor near the anchors, so places nobody marked still get used
+			local cell = NAV_FILL_RANGE
+			local near = {}
+			for _, a in ipairs(anchors) do
+				local k = math.floor(a.x / cell) .. ":" .. math.floor(a.y / cell)
+				near[k] = near[k] or {}
+				table.insert(near[k], a)
+			end
+			local rangeSqr = NAV_FILL_RANGE * NAV_FILL_RANGE
+			for _, area in ipairs(navmesh.GetAllNavAreas()) do
+				if area:IsUnderwater() or area:GetSizeX() < 40 or area:GetSizeY() < 40 then continue end
+				local center = area:GetCenter()
+				local cx, cy = math.floor(center.x / cell), math.floor(center.y / cell)
+				local close = false
+				for dx = -1, 1 do
+					for dy = -1, 1 do
+						for _, a in ipairs(near[(cx + dx) .. ":" .. (cy + dy)] or {}) do
+							if math.abs(a.z - center.z) < 400 and a:DistToSqr(center) < rangeSqr then close = true break end
+						end
+						if close then break end
+					end
+					if close then break end
+				end
+				if close then
+					local ground = Ground(center)
+					if ground and Standable(ground) then AddSpot(spots, grid, ground, area, false) end
+				end
+			end
+		end
+		return spots, #anchors
+	end
+
+	local useNav = HasNav()
+	local spots, anchorCount = Build(useNav)
+	-- a broken or partial navmesh: work from the hand-placed spots alone instead
+	if useNav and anchorCount < 6 and #raw >= 6 then
+		useNav = false
+		spots = Build(false)
+	end
+
+	layoutCache = {key = cacheKey, spots = spots, useNav = useNav}
+	return spots, useNav
+end
+
+-- tiny binary heap for the walking distance search
+local function HeapPush(heap, cost, item)
+	local n = #heap + 1
+	heap[n] = {cost, item}
+	while n > 1 do
+		local parent = math.floor(n / 2)
+		if heap[parent][1] <= heap[n][1] then break end
+		heap[parent], heap[n] = heap[n], heap[parent]
+		n = parent
+	end
+end
+
+local function HeapPop(heap)
+	local top = heap[1]
+	local last = table.remove(heap)
+	if #heap > 0 then
+		heap[1] = last
+		local n = 1
+		while true do
+			local l, r, small = n * 2, n * 2 + 1, n
+			if heap[l] and heap[l][1] < heap[small][1] then small = l end
+			if heap[r] and heap[r][1] < heap[small][1] then small = r end
+			if small == n then break end
+			heap[small], heap[n] = heap[n], heap[small]
+			n = small
+		end
+	end
+	return top
+end
+
+-- walking distance from `from` to every nav area you can actually walk to (area id -> distance)
+local function WalkField(from)
+	local start = navmesh.GetNearestNavArea(from, false, 400, false, true)
+	if not start then return end
+	local dist = {[start:GetID()] = from:Distance(start:GetCenter())}
+	local heap = {}
+	HeapPush(heap, dist[start:GetID()], start)
+	local visited = 0
+	while #heap > 0 and visited < 40000 do
+		local entry = HeapPop(heap)
+		local cost, area = entry[1], entry[2]
+		if cost > (dist[area:GetID()] or math.huge) then continue end
+		visited = visited + 1
+		local center = area:GetCenter()
+		for _, nextArea in ipairs(area:GetAdjacentAreas()) do
+			if area:ComputeAdjacentConnectionHeightChange(nextArea) > MAX_STEP_UP then continue end
+			local id = nextArea:GetID()
+			local newCost = cost + center:Distance(nextArea:GetCenter())
+			if newCost < (dist[id] or math.huge) then
+				dist[id] = newCost
+				HeapPush(heap, newCost, nextArea)
+			end
+		end
+	end
+	return dist
+end
+
+-- distance function for spots: walking distance with a navmesh, straight line without
+local function DistanceFrom(origin, useNav)
+	if useNav then
+		local field = WalkField(origin)
+		if field then
+			return function(spot)
+				if not spot.area then return end
+				local d = field[spot.area:GetID()]
+				return d and (d + spot.area:GetCenter():Distance(spot.pos)) or nil
+			end
+		end
+	end
+	return function(spot) return math.sqrt(origin:DistToSqr(spot.pos)) end
+end
+
+local function SnappedGroup(group, useNav)
+	local list = {}
+	if not zb.Points[group] then return list end
+	for _, point in ipairs(zb.GetMapPoints(group) or {}) do
+		if istable(point) and isvector(point.pos) then
+			local ground = Snap(point.pos, useNav) or Ground(point.pos)
+			if ground then list[#list + 1] = ground end
+		end
+	end
+	return list
+end
+
+local function RandomFrom(list) return list[math.random(#list)] end
+
+-- picks from `spots` whose distance (by `distFn`) falls in [lo, hi] of the farthest reachable one
+local function InBand(spots, distFn, lo, hi, filter)
+	local scored, maxD = {}, 0
+	for _, spot in ipairs(spots) do
+		local d = distFn(spot)
+		if d then
+			scored[#scored + 1] = {spot = spot, d = d}
+			if d > maxD then maxD = d end
+		end
+	end
+	local result = {}
+	for _, s in ipairs(scored) do
+		if s.d >= maxD * lo and s.d <= maxD * hi and (not filter or filter(s.spot, s.d)) then
+			result[#result + 1] = s
+		end
+	end
+	return result, maxD
+end
+
+-- the two team spawns: admin points, else the map's own opposing team spawns, else worked out
+function MODE:PickTeamSpawns(spots, useNav)
+	local adminDef, adminAtk = PointPositions("VIP_Defenders"), PointPositions("VIP_Attackers")
+	local defendPos, attackPos, defendAng, attackAng
+
+	if #adminDef > 0 then
+		local p = RandomFrom(adminDef)
+		defendPos, defendAng = Ground(p.pos) or p.pos, p.ang
+	end
+	if #adminAtk > 0 then
+		local p = RandomFrom(adminAtk)
+		attackPos, attackAng = Ground(p.pos) or p.pos, p.ang
+	end
+	if defendPos and attackPos then return defendPos, attackPos, defendAng, attackAng end
+
+	-- the map's own opposing team spawns (TDM, crisis response, riot, arena)
+	if not defendPos and not attackPos then
+		for _, pair in ipairs(TEAM_PAIRS) do
+			local a, b = SnappedGroup(pair[1], useNav), SnappedGroup(pair[2], useNav)
+			if #a > 0 and #b > 0 then
+				local pa = RandomFrom(a)
+				local best, bestD = nil, 0
+				for _, pb in ipairs(b) do
+					local d = pa:Distance(pb)
+					if d > bestD then best, bestD = pb, d end
+				end
+				if best and bestD >= MIN_TEAM_SPAWN_GAP then
+					if math.random(2) == 1 then return pa, best end
+					return best, pa
+				end
+			end
+		end
+	end
+
+	-- worked out from the map: the VIP side starts on a hand-placed spot when there is one
+	if not defendPos then
+		local pool = {}
+		for _, spot in ipairs(spots) do if spot.anchor then pool[#pool + 1] = spot end end
+		if #pool == 0 then pool = spots end
+		if #pool == 0 then return end
+		if attackPos then
+			-- keep the VIP side well away from an admin-placed anarchist spawn
+			local band = InBand(pool, DistanceFrom(attackPos, useNav), 0.55, 0.9)
+			defendPos = (#band > 0 and RandomFrom(band).spot or RandomFrom(pool)).pos
+		else
+			defendPos = RandomFrom(pool).pos
+		end
+	end
+	if not attackPos then
+		-- far from the VIP side but not the farthest corner of the map (that's where the dead ends are)
+		local distFn = DistanceFrom(defendPos, useNav)
+		local band = InBand(spots, distFn, 0.6, 0.9, function(spot) return spot.anchor end)
+		if #band == 0 then band = InBand(spots, distFn, 0.6, 0.95) end
+		if #band == 0 then band = InBand(spots, distFn, 0.3, 1) end
+		if #band > 0 then attackPos = RandomFrom(band).spot.pos end
+	end
+	return defendPos, attackPos, defendAng, attackAng
+end
+
+-- spread picks: each new one as far as possible from the ones already taken
+local function SpreadPick(band, count, minGap, taken)
+	local chosen = {}
+	taken = taken or {}
+	for _ = 1, count do
+		local scored = {}
+		for _, s in ipairs(band) do
+			local closest = math.huge
+			for _, other in ipairs(chosen) do closest = math.min(closest, s.spot.pos:Distance(other)) end
+			for _, other in ipairs(taken) do closest = math.min(closest, s.spot.pos:Distance(other)) end
+			if closest >= minGap then scored[#scored + 1] = {s = s, gap = closest} end
+		end
+		if #scored == 0 then break end
+		table.sort(scored, function(a, b) return a.gap > b.gap end)
+		-- a little randomness among the best few so rounds on the same map differ
+		local pick = scored[math.random(math.min(#scored, #chosen == 0 and #scored or 4))]
+		chosen[#chosen + 1] = pick.s.spot.pos
+	end
+	return chosen
+end
+
+function MODE:PickCellZones(spots, useNav, defendPos, attackPos)
+	local admin = PointPositions("VIP_CallPoint")
+	local cells = {}
+	if #admin > 0 then
+		table.Shuffle(admin)
+		for i = 1, math.min(#admin, self.CellCount or 3) do
+			cells[#cells + 1] = Ground(admin[i].pos) or admin[i].pos
+		end
+		return cells
+	end
+
+	local fromDefend = DistanceFrom(defendPos, useNav)
+	local count = self.CellCount or 3
+	local farFromAttack = function(gap) return function(spot) return spot.pos:Distance(attackPos) >= gap end end
+
+	-- middle of the walk: a real trip for the VIP, but never the far edges of the map
+	local tries = {
+		{0.3, 0.75, 1000, 800},
+		{0.2, 0.85, 800, 600},
+		{0.1, 0.95, 600, 400},
+		{0, 1, 0, 0},
+	}
+	for _, t in ipairs(tries) do
+		local band = InBand(spots, fromDefend, t[1], t[2], farFromAttack(t[3]))
+		cells = SpreadPick(band, count, t[4], {defendPos})
+		if #cells >= count then break end
+	end
+	return cells
+end
+
+local EVAC_CLEARANCE = {
+	point = {half = 24, height = 72},
+	van = {half = 130, height = 110},
+	hl2van = {half = 130, height = 110},
+	heli = {half = 220, height = 200, sky = true},
+}
+
+function MODE:PickEvac(spots, useNav, defendPos, attackPos, cells)
+	local evacPos, evacAng = PickPoint("VIP_Evac")
+	if evacPos then return evacPos, evacAng end
+
+	local kind = self.EvacType == "vehicle" and (self.EvacVehicle or "van") or "point"
+	local need = EVAC_CLEARANCE[kind] or EVAC_CLEARANCE.van
+	local fromDefend = DistanceFrom(defendPos, useNav)
+	local cellFields = {}
+	for _, cell in ipairs(cells) do cellFields[#cellFields + 1] = DistanceFrom(cell, useNav) end
+
+	local function FromCells(spot)
+		local nearest = math.huge
+		for _, fn in ipairs(cellFields) do
+			local d = fn(spot)
+			if d then nearest = math.min(nearest, d) end
+		end
+		return nearest
+	end
+
+	local tries = {
+		{0.35, 0.95, 1000, 1000, true},
+		{0.25, 1, 800, 800, true},
+		{0.1, 1, 500, 500, true},
+		{0, 1, 0, 0, false},
+	}
+	for _, t in ipairs(tries) do
+		local band = InBand(spots, fromDefend, t[1], t[2], function(spot)
+			if spot.pos:Distance(attackPos) < t[3] then return false end
+			if #cells > 0 and FromCells(spot) < t[4] then return false end
+			if t[5] then
+				if need.sky and not spot.sky then return false end
+				if not OpenBox(spot.pos, need.half, need.height) then return false end
+			end
+			return true
+		end)
+		if #band > 0 then
+			-- outdoors and farther from the call areas first
+			table.sort(band, function(a, b)
+				local sa = (a.spot.sky and 1.25 or 1) * math.min(FromCells(a.spot), 4000)
+				local sb = (b.spot.sky and 1.25 or 1) * math.min(FromCells(b.spot), 4000)
+				return sa > sb
+			end)
+			local pick = band[math.random(math.min(#band, 5))].spot.pos
+			-- face the vehicle along its longest clear direction
+			local bestYaw, bestLen = 0, -1
+			for yaw = 0, 315, 45 do
+				local dir = Angle(0, yaw, 0):Forward()
+				local tr = util.TraceLine({start = pick + Vector(0, 0, 40), endpos = pick + Vector(0, 0, 40) + dir * 600, mask = MASK_PLAYERSOLID_BRUSHONLY})
+				local len = tr.Fraction
+				if len > bestLen then bestYaw, bestLen = yaw, len end
+			end
+			return pick, Angle(0, bestYaw, 0)
+		end
+	end
+end
+
+-- works out the whole layout for a round: team spawns, call areas, evac
+function MODE:BuildLayout()
+	local spots, useNav = MapSpots()
+	local defendPos, attackPos = self:PickTeamSpawns(spots, useNav)
+	defendPos = defendPos or zb:GetRandomSpawn()
+	attackPos = attackPos or zb:GetRandomSpawn()
+
+	local cells = self:PickCellZones(spots, useNav, defendPos, attackPos)
+	if #cells == 0 then cells[1] = attackPos end
+
+	local evacPos, evacAng = self:PickEvac(spots, useNav, defendPos, attackPos, cells)
+	evacPos = evacPos or defendPos
+	return {
+		defend = defendPos, attack = attackPos,
+		cells = cells, evac = evacPos, evacAng = evacAng or Angle(0, 0, 0),
+		spotCount = #spots, nav = useNav,
+	}
 end
 
 --\\ safe spawn placement
@@ -198,6 +574,16 @@ end
 function MODE:PlaceSafely(ply, base, yaw)
 	if not isvector(base) then return end
 	local pos = FindSafeSpot(ply, base)
+	if not pos and navmesh and navmesh.IsLoaded and navmesh.IsLoaded() then
+		-- the spot itself is too cramped for the whole team: try the walkable floor around it
+		local areas = navmesh.Find(base, 700, 96, 96)
+		table.sort(areas, function(a, b) return a:GetCenter():DistToSqr(base) < b:GetCenter():DistToSqr(base) end)
+		for i = 1, math.min(#areas, 12) do
+			local ground = Ground(areas[i]:GetCenter())
+			pos = ground and FindSafeSpot(ply, ground)
+			if pos then break end
+		end
+	end
 	if not pos then
 		-- nowhere clear near this point at all: fall back to homigrad's own spread
 		local spread = hg.tpPlayer(base, ply, math.random(1, 24), 0)
@@ -401,43 +787,12 @@ function MODE:Intermission()
 	-- roles: 1 VIP, about a third defenders, the rest attackers (always at least one attacker)
 	local defenders = math.Clamp(math.floor((#players - 1) / 3), 1, #players - 2)
 
-	-- spawns: real player spawns on the floor with room to stand
-	local candidates = GroundedSpots(SpawnCandidates())
-	if #candidates == 0 then candidates = SpawnCandidates() end
-	local defendPos = PickPoint("VIP_Defenders", candidates[math.random(math.max(#candidates, 1))])
-	local attackPos = PickPoint("VIP_Attackers", defendPos and PickFar(candidates, {defendPos}) or nil)
-	defendPos = defendPos or (zb:GetRandomSpawn())
-	attackPos = attackPos or (zb:GetRandomSpawn())
-
-	-- objectives only go where the VIP can actually walk to
-	local reachable = ReachableNavSpots(defendPos) or candidates
-
-	-- hidden cell areas: spread out, away from both spawns
-	self.CellZones = {}
-	local adminCells = PointPositions("VIP_CallPoint")
-	if #adminCells > 0 then
-		table.Shuffle(adminCells)
-		for i = 1, math.min(#adminCells, MODE.CellCount or 3) do
-			self.CellZones[#self.CellZones + 1] = Ground(adminCells[i].pos) or adminCells[i].pos
-		end
-	else
-		for _ = 1, MODE.CellCount or 3 do
-			local avoid = {defendPos, attackPos}
-			for _, cell in ipairs(self.CellZones) do avoid[#avoid + 1] = cell end
-			local cell = PickFar(reachable, {defendPos, attackPos}, avoid, 900)
-			if not cell then break end
-			self.CellZones[#self.CellZones + 1] = cell
-		end
-	end
-	if #self.CellZones == 0 then self.CellZones[1] = attackPos end
+	-- spawns, call areas and evac (see "map analysis" above)
+	local layout = self:BuildLayout()
+	local defendPos, attackPos = layout.defend, layout.attack
+	self.CellZones = layout.cells
 	self.CallPos = self.CellZones[1]
-
-	-- evac: away from the cell areas and both spawns
-	local evacPos, evacAng = PickPoint("VIP_Evac")
-	if not evacPos then
-		evacPos = PickFar(reachable, self.CellZones, {attackPos, defendPos}, 900) or defendPos
-	end
-	self.EvacPos, self.EvacAng = evacPos, evacAng or Angle(0, 0, 0)
+	self.EvacPos, self.EvacAng = layout.evac, layout.evacAng
 
 	for i, ply in ipairs(players) do
 		local role = i == 1 and "VIP" or (i <= defenders + 1) and "Defender" or "Attacker"
@@ -527,14 +882,6 @@ function MODE:RoundStart()
 	hg.UpdateRoundTime(self.ROUND_TIME, CurTime(), CurTime())
 	self:Publish()
 
-	-- wait for the round commence screen to finish before telling the VIP what to do
-	local vip = self.VIP
-	timer.Simple(math.max((self.IntroDuration or 7) - 1, 0), function()
-		if IsValid(vip) and vip == MODE.VIP and MODE.Stage == VIP_STAGE_CALLPOINT then
-			Notify(vip, "Take out your phone and follow the beeps to find a cell signal.", "gold")
-		end
-	end)
-
 	timer.Create("VIP_Think", 0.2, 0, function()
 		local mode = CurrentRound()
 		if mode ~= MODE or zb.ROUND_STATE ~= 1 then return end
@@ -569,7 +916,7 @@ function MODE:TryStartCall(ply, phone)
 	end
 	local cell = self:CellAt(ply)
 	if not cell then
-		Notify(ply, "No signal here. Follow the beeps to find a cell signal.", "bad")
+		Notify(ply, "No signal here.", "bad")
 		ply:EmitSound("buttons/button10.wav", 55)
 		return false
 	end
@@ -597,8 +944,6 @@ function MODE:CallSucceeded()
 	self:Publish()
 
 	self:EndPhoneCall()
-	Notify("defense", "The evac is on its way. You'll be told where it is in " .. self.EvacDelay .. " seconds.", "good")
-	Notify("attack", "The VIP called for an evac. You have " .. self.EvacDelay .. " seconds.", "bad")
 	self:SpawnReinforcements()
 	self:SendObjectives() -- reinforcements may have been attackers before
 end
@@ -610,7 +955,7 @@ function MODE:CallFailed(reason)
 	self:Publish()
 	self:EndPhoneCall()
 	if IsValid(self.VIP) then
-		Notify(self.VIP, reason or "The call dropped. Find a signal and try again.", "bad")
+		Notify(self.VIP, "No signal here.", "bad")
 		self.VIP:EmitSound("buttons/button10.wav", 55)
 	end
 end
@@ -647,9 +992,6 @@ function MODE:SpawnReinforcements()
 			net.Start("vip_reinforced")
 			net.Send(ply)
 		end
-	end
-	if count > 0 then
-		Notify("defense", count .. " defender" .. (count == 1 and " has" or "s have") .. " arrived at the evac point.", "good")
 	end
 end
 
@@ -691,8 +1033,6 @@ function MODE:EvacReady()
 	self.Stage = VIP_STAGE_READY
 	if self.EvacType == "vehicle" then self:SpawnEvacVehicle() end
 	self:Publish()
-	Notify("defense", self.EvacType == "vehicle" and "The evac vehicle has arrived. Get the VIP to it!" or "The evac is ready. Get the VIP to the extraction point!", "good")
-	Notify("attack", "The evac has arrived. Don't let the VIP reach it!", "bad")
 end
 
 function MODE:VIPEvacuated()
@@ -728,7 +1068,7 @@ function MODE:FastThink()
 	if self.Stage == VIP_STAGE_CALLING then
 		if not IsValid(vip) or not vip:Alive() then return end
 		if not self:InCallRange(vip) then
-			self:CallFailed("You left the signal area. The call dropped.")
+			self:CallFailed()
 		elseif CurTime() >= self.CallEnd then
 			self:CallSucceeded()
 		end
@@ -786,9 +1126,9 @@ function MODE:EndRound()
 	SetGlobalInt("VIP_Winner", winner)
 
 	if winner == TEAM_DEFEND then
-		PrintMessage(HUD_PRINTTALK, self.Evacuated and "The VIP made it out." or "The attackers were wiped out.")
+		PrintMessage(HUD_PRINTTALK, self.Evacuated and "The VIP made it out." or "The anarchists were wiped out.")
 	elseif winner == TEAM_ATTACK then
-		PrintMessage(HUD_PRINTTALK, "The VIP didn't make it. Attackers win.")
+		PrintMessage(HUD_PRINTTALK, "The VIP didn't make it. Anarchists win.")
 	end
 
 	for _, ply in player.Iterator() do
@@ -811,7 +1151,7 @@ end
 local END_TEXT = {
 	died = {"The VIP Has Died", Color(220, 60, 60)},
 	escaped = {"The VIP Has Escaped", Color(80, 140, 255)},
-	wiped = {"The Attackers Have Been Wiped Out", Color(80, 140, 255)},
+	wiped = {"The Anarchists Have Been Wiped Out", Color(80, 140, 255)},
 	timeout = {"The VIP Didn't Make It Out In Time", Color(220, 60, 60)},
 }
 function MODE:GetRoundEndText()

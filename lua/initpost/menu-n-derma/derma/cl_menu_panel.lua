@@ -142,6 +142,27 @@ end
 hook.Add("OnScreenSizeChanged", "ZCity_MainMenu_Fonts", CreateMainMenuFonts)
 CreateMainMenuFonts()
 
+-- ============================================================
+-- Page transition (background only): when a page opens, its static backdrop
+-- (hg.PaintMenuBackground) eases in over the ESC menu's blurred game view, its noise
+-- tiles flaring like static at first and settling into the normal slow drift.
+-- The page UI itself appears normally; nothing covers it.
+-- ============================================================
+hg.MenuTransition = hg.MenuTransition or {}
+local MT = hg.MenuTransition
+MT.BACKDROP_IN = 0.3   -- seconds for the static backdrop to settle in
+MT.BACKDROP_OUT = 0.3  -- seconds for it to dissolve back into the game on return
+
+function MT.PageOpened()
+    MT.OpenedAt = RealTime()
+end
+
+-- returning to the main menu: only pages that actually drew the static backdrop get the way back
+function MT.PageClosed()
+    MT.ClosedAt = RealTime()
+    MT.ClosedHadBackdrop = (RealTime() - (MT.LastBackdropDraw or 0)) < 0.25
+end
+
 local Selects = {
     resume = {Title = "RESUME", BypassTransition = true, Func = function(luaMenu) luaMenu:Close() end},
     disconnect = {Title = "DISCONNECT", BypassTransition = true, Func = function(luaMenu) luaMenu:PlayDisconnectCutscene() end},
@@ -198,9 +219,27 @@ local menu_bg_grad_r = surface.GetTextureID("vgui/gradient-r")
 local menu_bg_grad_l = surface.GetTextureID("vgui/gradient-l")
 
 -- Same backdrop the appearance editor uses (dark base, slow noise tiles, soft gradients)
-function hg.PaintMenuBackground(w, h, mul)
+-- flareOverride: used by the return transition (skips the page-open fade)
+function hg.PaintMenuBackground(w, h, mul, flareOverride)
     mul = mul or 1
     if mul <= 0 then return end
+
+    -- just after a page opened: fade the backdrop in over the blurred game and flare its tiles
+    local baseMul, flare = mul, 0
+    local mt = hg.MenuTransition
+    if flareOverride then
+        flare = flareOverride
+    elseif mt then
+        mt.LastBackdropDraw = RealTime()
+    end
+    if not flareOverride and mt and mt.OpenedAt then
+        local p = (RealTime() - mt.OpenedAt) / (mt.BACKDROP_IN or 0.45)
+        if p < 1 then
+            local eased = math.ease and math.ease.OutCubic(p) or 1 - (1 - p) ^ 3
+            mul = mul * eased
+            flare = 1 - p
+        end
+    end
     surface.SetDrawColor(menu_bg_dark.r, menu_bg_dark.g, menu_bg_dark.b, 255 * mul)
     surface.DrawRect(0, 0, w, h)
     local t = RealTime()
@@ -221,6 +260,21 @@ function hg.PaintMenuBackground(w, h, mul)
     surface.SetDrawColor(20, 20, 20, 80 * mul)
     surface.SetTexture(menu_bg_grad_l)
     surface.DrawTexturedRect(0, 0, w, h)
+
+    -- static flare: the same 64px tiles, re-rolled fast and brighter, settling as it fades in
+    if flare > 0 then
+        local seed = math.floor(RealTime() * 20) * 1.618
+        local boost = 14 * flare * flare * baseMul
+        for i = 0, h, 64 do
+            for j = 0, w, 64 do
+                local n = math.sin(j * 12.9898 + i * 78.233 + seed) * 43758.5453
+                n = n - math.floor(n)
+                local v = 80 + n * 30
+                surface.SetDrawColor(v, v, v, (1 + n * 3) * boost)
+                surface.DrawRect(j, i, 64, 64)
+            end
+        end
+    end
 end
 
 -- ESC menu backdrop: the live game behind the menu, blurred and in black & white
@@ -876,6 +930,10 @@ function PANEL:CreateAppearancePreview()
 
         render.PushRenderTarget(rt)
         render.Clear(0, 0, 0, 0, true, true)
+        -- force smooth texture sampling for the model, so its textures don't come out
+        -- blocky / nearest-neighbour inside the render target
+        render.PushFilterMin(TEXFILTER.ANISOTROPIC)
+        render.PushFilterMag(TEXFILTER.ANISOTROPIC)
         cam.Start3D(pnl.vCamPos, ang, fov, 0, 0, rw, rh, 5, pnl.FarZ)
             render.SuppressEngineLighting(true)
             render.SetLightingOrigin(ent:GetPos())
@@ -914,12 +972,19 @@ function PANEL:CreateAppearancePreview()
             render.SetColorModulation(1, 1, 1)
             render.SuppressEngineLighting(false)
         cam.End3D()
+        render.PopFilterMag()
+        render.PopFilterMin()
         render.PopRenderTarget()
 
         DisableClipping(true)
         surface.SetDrawColor(255, 255, 255, 255 * (pnl:GetAlpha() / 255))
         surface.SetMaterial(rtMat)
+        -- and smooth sampling when the render target is drawn onto the screen
+        render.PushFilterMin(TEXFILTER.LINEAR)
+        render.PushFilterMag(TEXFILTER.LINEAR)
         surface.DrawTexturedRectUV(-(vw - w) * 0.5, -(vh - h) * 0.5, vw, vh, 0, 0, rw / rtSize, rh / rtSize)
+        render.PopFilterMag()
+        render.PopFilterMin()
         DisableClipping(false)
         pnl.LastPaint = RealTime()
     end
@@ -1203,6 +1268,17 @@ hook.Add("PostDrawHUD", "ZCity_MenuMonoBackdrop", function()
         -- black & white from the first frame when opening; fades back to colour while closing
         local colourAmt = menu.MenuClosing and (1 - mul) or 0
         hg.PaintMenuBackgroundMono(ScrW(), ScrH(), mul, top, bottom, colourAmt)
+
+        -- returning from a page: its static backdrop dissolves back into the game, flickering as it goes
+        local mt = hg.MenuTransition
+        if mt and mt.ClosedAt and mt.ClosedHadBackdrop and not menu.MenuClosing
+            and (mt.OpenedAt or 0) < mt.ClosedAt then
+            local p = (RealTime() - mt.ClosedAt) / (mt.BACKDROP_OUT or 0.45)
+            if p < 1 then
+                local fade = 1 - (math.ease and math.ease.InCubic(p) or p * p * p)
+                hg.PaintMenuBackground(ScrW(), ScrH(), fade * mul, math.min(1, 0.35 + p))
+            end
+        end
     cam.End2D()
 end)
 
@@ -1288,6 +1364,7 @@ end
 
 function PANEL:ResetCurrentPanel()
     curent_panel = nil
+    if hg.MenuTransition and not self.DisconnectCutscene then hg.MenuTransition.PageClosed() end
     if IsValid(self.previewHolder) and not self.DisconnectCutscene then
         self.previewHolder:SetVisible(true)
         self.previewHolder:SetAlpha(255)
@@ -1387,28 +1464,35 @@ function PANEL:RunSelect(key)
         return
     end
 
-    for _, child in ipairs(self:GetChildren()) do
-        if child ~= self.panelparrent then
-            child:SetAlpha(0)
-            child:SetVisible(false)
+    local function SwapPage()
+        if not IsValid(self) then return end
+        for _, child in ipairs(self:GetChildren()) do
+            if child ~= self.panelparrent then
+                child:SetAlpha(0)
+                child:SetVisible(false)
+            end
         end
-    end
-    if IsValid(self.previewHolder) and not tbl.KeepPreview then
-        self.previewHolder:SetVisible(false)
+        if IsValid(self.previewHolder) and not tbl.KeepPreview then
+            self.previewHolder:SetVisible(false)
+        end
+
+        if IsValid(self.panelparrent) then
+            self.panelparrent:Remove()
+        end
+        self.panelparrent = vgui.Create("DPanel", self)
+        self.panelparrent:SetPos(0, 0)
+        self.panelparrent:SetSize(ScrW(), ScrH())
+        self.panelparrent:MoveToFront()
+        self.panelparrent.Paint = function(this, w, h) end
+        local ok = xpcall(tbl.Func, ErrorNoHaltWithStack, self, self.panelparrent)
+        curent_panel = key
+        self.SwitchingPanel = false
     end
 
     self.SwitchingPanel = true
-    if IsValid(self.panelparrent) then
-        self.panelparrent:Remove()
-    end
-    self.panelparrent = vgui.Create("DPanel", self)
-    self.panelparrent:SetPos(0, 0)
-    self.panelparrent:SetSize(ScrW(), ScrH())
-    self.panelparrent:MoveToFront()
-    self.panelparrent.Paint = function(this, w, h) end
-    tbl.Func(self, self.panelparrent)
-    curent_panel = key
-    self.SwitchingPanel = false
+    -- the page's backdrop eases in as static (see hg.PaintMenuBackground)
+    if hg.MenuTransition then hg.MenuTransition.PageOpened() end
+    SwapPage()
 end
 
 function PANEL:MakeMenuButton(parent, key, big)

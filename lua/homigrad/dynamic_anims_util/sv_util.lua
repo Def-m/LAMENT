@@ -13,6 +13,7 @@ function PLAYER:PlayCustomAnims(anim, autoStop, speed, needForceLook, autostopAd
 	self:DoAnimationEvent(0)
 
 	self.CustomAnimCallbacks = tSvCallbacks or nil
+	self.CustomAnimFired = {}
 
     if needForceLook then
         local ang = self:EyeAngles()
@@ -35,12 +36,23 @@ hook.Add("CalcMainActivity", "CustomAnim_Activity", function(ply, vel)
 	local autostopAdjust = ply:GetNWFloat("hg_AutoStopAdjust", 0)
 
 	if str ~= nil and str ~= "" then
-		ply:SetCycle((CurTime() - st) / num)
-		local timing = math.Truncate(math.Round( (CurTime() - st) / num, 3),2)
-		ply.OldCustomAnimCallbackTime = ply.OldCustomAnimCallbackTime or timing
-		if ply.CustomAnimCallbacks and ply.CustomAnimCallbacks[ timing ] and ply.OldCustomAnimCallbackTime != timing then
-			ply.CustomAnimCallbacks[ timing ]( ply )
-			ply.OldCustomAnimCallbackTime = timing
+		local progress = (CurTime() - st) / num
+		ply:SetCycle(progress)
+		-- fire every callback whose time has passed, in order, even if this update skipped
+		-- over its exact moment (fast animations used to miss them)
+		local callbacks = ply.CustomAnimCallbacks
+		if callbacks then
+			ply.CustomAnimFired = ply.CustomAnimFired or {}
+			local due = {}
+			for t in pairs(callbacks) do
+				if progress >= t and not ply.CustomAnimFired[t] then due[#due + 1] = t end
+			end
+			table.sort(due)
+			for _, t in ipairs(due) do
+				if ply.CustomAnimCallbacks ~= callbacks then break end -- a callback stopped / replaced the anim
+				ply.CustomAnimFired[t] = true
+				callbacks[t](ply)
+			end
 		end
 
 		if needAutoStop and st + (num - autostopAdjust) < CurTime() then

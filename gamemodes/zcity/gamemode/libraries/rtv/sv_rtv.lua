@@ -132,6 +132,10 @@ local mapPopularity = util.JSONToTable(file.Read(popularityPath, "DATA") or "") 
 
 --;; ---------- map ratings ----------
 local ratingsPath = GetDataPath("MapRatings.json")
+
+-- how many times each map has won a vote / been played (shown on the vote tiles)
+local playCountsPath = GetDataPath("MapPlayCounts.json")
+local mapPlayCounts = util.JSONToTable(file.Read(playCountsPath, "DATA") or "") or {}
 local mapRatings = util.JSONToTable(file.Read(ratingsPath, "DATA") or "") or {}
 
 local function SaveRatings()
@@ -406,6 +410,8 @@ end
 
 -- Popularity + played history, unchanged from the old RTV.
 local function RecordPlayed(winmap)
+    mapPlayCounts[winmap] = (tonumber(mapPlayCounts[winmap]) or 0) + 1
+    file.Write(playCountsPath, util.TableToJSON(mapPlayCounts))
     local mapFamily = GetMapFamily(winmap)
     mapPopularity[winmap] = math.min((mapPopularity[winmap] or 0) + 5, 100)
 
@@ -453,12 +459,14 @@ end)
 --;; ---------- featured maps ----------
 -- Modes with their own maps offer them through MODE:GetFeaturedMaps(currentMap), returning
 -- {{map = , mode = , name = , sub = , desc = , color = {r, g, b}}, ...}
--- Only one special mode is offered per vote. When more than one has maps to offer, one is picked
--- with these weights (Danger Zone 65%, HL2 co-op 35%; any other mode counts as 50).
-local FEATURED_WEIGHTS = {br = 65, coop = 35}
+-- The FEATURED row (map-specific modes like Danger Zone) only shows up in 35% of votes, and then
+-- offers one mode. When more than one has maps to offer, one is picked by these weights (others: 50).
+local FEATURED_CHANCE = 0.35
+local FEATURED_WEIGHTS = {br = 65}
 
 local function CollectFeatured(opts)
     local out, seen = {}, {}
+    if math.random() >= FEATURED_CHANCE then return out end
     local cur = string.lower(game.GetMap())
     local exclude = opts and opts.excludeFeaturedModes or {}
 
@@ -574,6 +582,7 @@ local function PayloadFor(ply)
         rated = vote.rated[ply:SteamID64()] and true or false,
         myVote = vote.ballots[ply],
         extendRounds = ExtendRounds(),
+        plays = mapPlayCounts,
         rateKarma = RATE_KARMA,
     }
 end

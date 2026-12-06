@@ -1031,8 +1031,8 @@ local function OpenRoleEditor(parentPanel, roleId, returnPanel, selectedVariant)
 	local isHero = roleId == "hero" or roleId == "hero_soe"
 	local isVIP = string.StartWith(roleId, "vip_")
 	local variantOptions = isVIP and {
-		{ id = "defender", name = "Defender", roleId = "vip_defender" },
-		{ id = "attacker", name = "Attacker", roleId = "vip_attacker" },
+		{ id = "defender", name = "SWAT Member", roleId = "vip_defender" },
+		{ id = "attacker", name = "Anarchist", roleId = "vip_attacker" },
 	} or isHero and {
 		{ id = "standard", name = "Standard", roleId = "hero" },
 		{ id = "soe", name = "State of Emergency", roleId = "hero_soe" },
@@ -1993,7 +1993,8 @@ local function OpenRoleEditor(parentPanel, roleId, returnPanel, selectedVariant)
     UpdateUI()
 end
 
-local function OpenHomicideMenu(rootPanel)
+-- a mode's role picker (two big dossier cards). headerTitle / cards are optional: without them it's Homicide's
+local function OpenHomicideMenu(rootPanel, headerTitle, cards)
     local host = IsValid(rootPanel:GetParent()) and rootPanel:GetParent() or rootPanel
     local parentPanel = vgui.Create("DPanel", host)
     parentPanel:SetPos(0, 0)
@@ -2008,7 +2009,7 @@ local function OpenHomicideMenu(rootPanel)
 
     local sw, sh = ScrW(), ScrH()
 
-    LoadoutHeader(parentPanel, "HOMICIDE", "CHOOSE A ROLE DOSSIER")
+    LoadoutHeader(parentPanel, headerTitle or "HOMICIDE", "CHOOSE A ROLE DOSSIER")
 
     local cardArea = vgui.Create("DPanel", parentPanel)
     cardArea:SetSize(sw, sh)
@@ -2026,7 +2027,7 @@ local function OpenHomicideMenu(rootPanel)
     local cardPointsY = 0.5
     local cardDescY = 0.62
 
-    local cardData = {
+    local cardData = cards or {
         {
             roleId = "hero",
             title = "JUDGE",
@@ -2943,12 +2944,31 @@ function hg.DrawLoadoutMenu(parentPanel)
     local cardW = (totalW - gap) * 0.5
     local cardH = ScrH() * 0.55
 	AddModeCard(parentPanel, x, y, cardW, cardH, "HOMICIDE", "2 LOADOUTS", "Judge and Executioner", "left", function() OpenHomicideMenu(parentPanel) end)
-	AddModeCard(parentPanel, x + cardW + gap, y, cardW, cardH, "VIP ESCORT", "2 LOADOUTS", "Defender and Attacker", "right", function()
-		if RoleConfigs.vip_defender then
-			OpenRoleEditor(parentPanel, "vip_defender", parentPanel, "defender")
-		else
+	AddModeCard(parentPanel, x + cardW + gap, y, cardW, cardH, "VIP ESCORT", "2 LOADOUTS", "SWAT Member and Anarchist", "right", function()
+		local swat, anarchist = RoleConfigs.vip_defender, RoleConfigs.vip_attacker
+		if not swat or not anarchist then
 			surface.PlaySound("buttons/button10.wav")
+			return
 		end
+		-- same role dossier screen as Homicide
+		OpenHomicideMenu(parentPanel, "VIP ESCORT", {
+			{
+				roleId = "vip_defender",
+				title = "SWAT MEMBER",
+				desc = "Configure the SWAT Member loadout",
+				points = (swat.maxPoints or 0) .. " POINTS",
+				accent = Color(60, 130, 255),
+				align = "left"
+			},
+			{
+				roleId = "vip_attacker",
+				title = "ANARCHIST",
+				desc = "Configure the Anarchist loadout",
+				points = (anarchist.maxPoints or 0) .. " POINTS",
+				accent = Color(190, 35, 35),
+				align = "right"
+			}
+		})
 	end)
 
     LoadoutFooter(parentPanel, "<- RETURN", function() CloseToMainMenu(parentPanel) end)

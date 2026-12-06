@@ -262,11 +262,21 @@ local radialIconMaterials = {
 	["yell in pain"] = Material("radialmenu/scream.png", "smooth mips"),
 	["moan in pain"] = Material("radialmenu/scream.png", "smooth mips"),
 	["meow"] = Material("radialmenu/scream.png", "smooth mips"),
-	["do gesture rmb menu"] = Material("radialmenu/surrender.png", "smooth mips"),
+	["do gesture rmb menu"] = Material("radialmenu/gesture.png", "smooth mips"), -- waving figure (defchudimages)
+	["surrender"] = Material("radialmenu/surrender.png", "smooth mips"),
 	["unload"] = Material("radialmenu/unload.png", "smooth mips"),
 	["roll drum"] = Material("radialmenu/spindrum.png", "smooth mips"),
 	["fix dislocation"] = Material("radialmenu/broken.png", "smooth mips"),
 	["inventory"] = Material("radialmenu/inventory.png", "smooth mips"),
+	-- character overview uses the same eye as inspect (also matches "Character" / "Overview" labels)
+	["character overview"] = Material("radialmenu/inspect.png", "smooth mips"),
+	["overview"] = Material("radialmenu/inspect.png", "smooth mips"),
+	["character"] = Material("radialmenu/inspect.png", "smooth mips"),
+}
+
+-- per-icon size tweaks for icons whose artwork sits small in its image (1 = normal)
+local radialIconScale = {
+	["do gesture rmb menu"] = 1.25, -- waving figure
 }
 
 local function NormalizeRadialText(txt)
@@ -457,6 +467,323 @@ local function CollectRadialOptions()
 	end
 end
 
+-- ============================================================
+-- LAMENT Q menu look: same palette / fonts / shapes as the ESC menu, scoreboard and
+-- loadout pages. Only the drawing changed - the options, aiming, sub-options (option[4],
+-- picked by distance) and the pain mode work exactly as before. hg_oldradialmenu 1 keeps
+-- the old pie look.
+-- ============================================================
+local QM = {
+	slice      = Color(31, 31, 31, 205),
+	sliceHover = Color(48, 48, 48, 235),
+	border     = Color(180, 180, 180),
+	accent     = Color(225, 225, 225),
+	white      = Color(240, 240, 240),
+	text       = Color(220, 220, 220),
+	textIdle   = Color(188, 188, 188),
+	textDim    = Color(140, 140, 140),
+	bar        = Color(28, 28, 28, 180),
+}
+local QM_SOUND_HOVER = "ui/rem_hover.wav"
+local QM_GAP = 1.4            -- degrees between slices
+
+local function QMUnit(n)
+	return math.floor(n * math.min(ScrW(), ScrH()) / 1000)
+end
+
+local function QMCreateFonts()
+	local scale = math.min(ScrW(), ScrH()) / 1000
+	local mono = "IBM Plex Mono"
+	surface.CreateFont("LAMENT_Q_Center", { font = mono, size = math.max(16, math.floor(30 * scale)), weight = 400, antialias = true })
+	surface.CreateFont("LAMENT_Q_Label", { font = mono, size = math.max(13, math.floor(19 * scale)), weight = 400, antialias = true })
+	surface.CreateFont("LAMENT_Q_Name", { font = mono, size = math.max(14, math.floor(24 * scale)), weight = 400, antialias = true })
+	surface.CreateFont("LAMENT_Q_Tiny", { font = mono, size = math.max(11, math.floor(14 * scale)), weight = 400, antialias = true })
+	-- big name / role in the top left, same size as the original Q menu header
+	surface.CreateFont("LAMENT_Q_Big", { font = mono, size = ScreenScale(25), weight = 700, antialias = true })
+end
+hook.Add("OnScreenSizeChanged", "LAMENT_QMenu_Fonts", QMCreateFonts)
+QMCreateFonts()
+
+-- point on a circle: 0 deg = top, clockwise (screen space)
+local function QMPoint(cx, cy, deg, r)
+	local a = math.rad(deg)
+	return cx + math.sin(a) * r, cy - math.cos(a) * r
+end
+
+-- ring segment between two angles and two radii, as small quads (clockwise winding)
+local function QMArc(cx, cy, d1, d2, r1, r2, col)
+	if d2 <= d1 or r2 <= r1 then return end
+	draw.NoTexture()
+	surface.SetDrawColor(col)
+	local steps = math.max(2, math.ceil((d2 - d1) / 4))
+	local step = (d2 - d1) / steps
+	for i = 0, steps - 1 do
+		local a1, a2 = d1 + step * i, d1 + step * (i + 1)
+		local ox1, oy1 = QMPoint(cx, cy, a1, r2)
+		local ox2, oy2 = QMPoint(cx, cy, a2, r2)
+		local ix2, iy2 = QMPoint(cx, cy, a2, r1)
+		local ix1, iy1 = QMPoint(cx, cy, a1, r1)
+		surface.DrawPoly({ { x = ox1, y = oy1 }, { x = ox2, y = oy2 }, { x = ix2, y = iy2 }, { x = ix1, y = iy1 } })
+	end
+end
+
+-- text scaled down to fit maxW (never up)
+local function QMFitText(text, font, x, y, maxW, col)
+	if not isstring(text) then text = text ~= nil and tostring(text) or "" end
+	text = string.Trim((text:gsub("\n", " ")))
+	if text == "" then return end
+	surface.SetFont(font)
+	local tw, th = surface.GetTextSize(text)
+	if tw <= 0 then return end
+	local scale = math.Clamp(maxW / tw, 0.5, 1)
+	if scale >= 0.999 then
+		draw.SimpleText(text, font, x, y, col, TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
+		return
+	end
+	local m = Matrix()
+	m:Translate(Vector(x, y, 0))
+	m:Scale(Vector(scale, scale, 1))
+	m:Translate(Vector(-tw * 0.5, -th * 0.5, 0))
+	cam.PushModelMatrix(m, true)
+	draw.SimpleText(text, font, 0, 0, col, TEXT_ALIGN_LEFT, TEXT_ALIGN_TOP)
+	cam.PopModelMatrix()
+end
+
+local function QMAlpha(col, mul)
+	return Color(col.r, col.g, col.b, (col.a or 255) * mul)
+end
+
+local qmLastHover, qmHoverTime, qmLastOption = nil, 0, nil
+
+-- message of the day in the middle of the wheel: a random player quote, re-rolled once
+-- every round (never the same one twice in a row).
+-- Server owners can override it with the replicated convar lament_motd
+-- (see lua/autorun/sh_lament_motd.lua).
+local QM_MOTD_QUOTES = {
+	{ "I'm bleeding out somebody bandage me", "some random" },
+	{ "imma beat the bricks out of you", "barry" },
+	{ "gollavo", "logan" },
+	{ "im a tcc boiii", "wiley" },
+	{ "Bro, I dislocated my arm just climbing a fence.", "another person" },
+	{ "yo stop vibecoding", "claude" },
+	{ "fix da fuckin server", "angry player" },
+}
+
+local qmQuoteIndex = math.random(#QM_MOTD_QUOTES)
+
+-- pick a new quote (once per round, see QMGetMOTD)
+local qmQuoteRound
+local function QMRollMOTD()
+	local n = #QM_MOTD_QUOTES
+	if n <= 1 then qmQuoteIndex = 1 return end
+	local pick = math.random(n - 1)
+	if pick >= qmQuoteIndex then pick = pick + 1 end
+	qmQuoteIndex = pick
+end
+
+-- returns the message and who said it (nil when it's the server's own lament_motd)
+local function QMGetMOTD()
+	local cv = GetConVar("lament_motd")
+	local msg = cv and string.Trim(cv:GetString()) or ""
+	if msg ~= "" then return msg, nil end
+
+	-- new round: new quote
+	local roundKey = zb and zb.ROUND_START
+	if roundKey ~= qmQuoteRound then
+		if qmQuoteRound ~= nil then QMRollMOTD() end
+		qmQuoteRound = roundKey
+	end
+
+	local q = QM_MOTD_QUOTES[qmQuoteIndex] or QM_MOTD_QUOTES[1]
+	return q[1], q[2]
+end
+
+-- word-wrap into lines no wider than maxW
+local function QMWrap(text, font, maxW, maxLines)
+	surface.SetFont(font)
+	local lines, cur = {}, ""
+	for word in string.gmatch(text, "%S+") do
+		local test = cur == "" and word or (cur .. " " .. word)
+		if surface.GetTextSize(test) > maxW and cur ~= "" then
+			lines[#lines + 1] = cur
+			cur = word
+			if #lines >= maxLines then break end
+		else
+			cur = test
+		end
+	end
+	if cur ~= "" and #lines < maxLines then lines[#lines + 1] = cur end
+	return lines
+end
+
+local function LAMENT_DrawQMenu(panel, w, h, options, mx, my, distance, viewLerp, paining, optionSelected)
+	local cx, cy = w / 2, h / 2
+	local count = #options
+	local partDeg = count > 0 and (360 / count) or 360
+	local outerR = ScrH() * 0.36 * (0.85 + 0.15 * viewLerp)
+	local innerR = outerR * 0.42
+	local a = viewLerp
+
+	-- which slice is under the mouse (0 deg = top, clockwise)
+	local angle = math.deg(math.atan2(my, mx)) + 90
+	if angle < 0 then angle = angle + 360 end
+	isMouseOnRadial = count > 0 and distance >= innerR * 0.55
+	isMouseIntersecting = isMouseOnRadial
+	if isMouseOnRadial then
+		current_option = math.Clamp(math.floor(angle / partDeg) + 1, 1, count)
+	end
+	if isMouseOnRadial and current_option ~= qmLastOption then
+		surface.PlaySound(QM_SOUND_HOVER)
+	end
+	qmLastOption = isMouseOnRadial and current_option or nil
+
+	local hoveredText
+	for index, option in ipairs(options) do
+		optionSelected[index] = optionSelected[index] or 0
+		local selected = isMouseOnRadial and current_option == index
+		optionSelected[index] = LerpFT(0.15, optionSelected[index], selected and 1 or 0)
+		local hl = optionSelected[index]
+
+		local gap = count > 1 and QM_GAP * 0.5 or 0
+		local d1 = partDeg * (index - 1) + gap
+		local d2 = partDeg * index - gap
+		local mid = (d1 + d2) * 0.5
+		local push = QMUnit(10) * hl                -- hovered slice slides out a little
+		local px, py = QMPoint(0, 0, mid, push)
+		local scx, scy = cx + px, cy + py
+		local r2 = outerR
+
+		local subs = option[3] and istable(option[4]) and #option[4] > 0 and option[4] or nil
+
+		-- slice body + outline
+		QMArc(scx, scy, d1, d2, innerR, r2, QMAlpha(selected and QM.sliceHover or QM.slice, a))
+		local edge = QMAlpha(Color(QM.border.r, QM.border.g, QM.border.b, 45 + 100 * hl), a)
+		QMArc(scx, scy, d1, d2, r2 - 1, r2, edge)
+		QMArc(scx, scy, d1, d2, innerR, innerR + 1, edge)
+
+		-- accent strip along the outer edge while hovered (the menu buttons' left strip)
+		if hl > 0.01 then
+			local accent = (option[7] and IsColor(option[7])) and option[7] or QM.accent
+			QMArc(scx, scy, d1, d2, r2 - QMUnit(4), r2, QMAlpha(Color(accent.r, accent.g, accent.b, 210 * hl), a))
+		end
+
+		local txt = GetRadialText(option)
+		if paining then
+			math.randomseed(math.Round(CurTime() / 5 + index, 0))
+			txt = hg.get_status_message and hg.get_status_message(lply) or txt
+			math.randomseed(os.time())
+		end
+
+		if subs then
+			-- sub-options are bands from the inside out; distance picks one (same as before)
+			local n = #subs
+			local band = (r2 - innerR) / n
+			if selected then
+				current_option_select = math.Clamp(math.floor((distance - innerR) / band) + 1, 1, n)
+			end
+			for i, opt in ipairs(subs) do
+				local b1, b2 = innerR + band * (i - 1), innerR + band * i
+				if i > 1 then QMArc(scx, scy, d1, d2, b1, b1 + 1, QMAlpha(Color(255, 255, 255, 24), a)) end
+				local on = selected and current_option_select == i
+				if on then QMArc(scx, scy, d1, d2, b1 + 1, b2 - 1, QMAlpha(Color(255, 255, 255, 18), a)) end
+				local tx, ty = QMPoint(scx, scy, mid, (b1 + b2) * 0.5)
+				local label = paining and "" or opt
+				local maxW = 2 * ((b1 + b2) * 0.5) * math.sin(math.rad(math.min(partDeg, 170) * 0.5)) * 0.85
+				QMFitText(label, "LAMENT_Q_Label", tx, ty, maxW, QMAlpha(on and QM.white or QM.textIdle, a))
+			end
+			if selected then hoveredText = subs[current_option_select] or txt end
+		else
+			-- icon (or the name) in the middle of the slice
+			local tx, ty = QMPoint(scx, scy, mid, (innerR + r2) * 0.5)
+			local icon = GetRadialIcon(option)
+			if icon then
+				local size = (r2 - innerR) * 0.46 * (1 + 0.1 * hl) * (radialIconScale[NormalizeRadialText(isfunction(option[2]) and option[2](option) or option[2])] or 1)
+				surface.SetMaterial(icon)
+				surface.SetDrawColor(255, 255, 255, (selected and 255 or 200) * a)
+				local iconAngle = GetRadialIconAngle(option)
+				if iconAngle ~= 0 then
+					surface.DrawTexturedRectRotated(tx, ty, size, size, iconAngle)
+				else
+					surface.DrawTexturedRect(tx - size * 0.5, ty - size * 0.5, size, size)
+				end
+			else
+				local maxW = math.min(2 * ((innerR + r2) * 0.5) * math.sin(math.rad(math.min(partDeg, 170) * 0.5)) * 0.85, (r2 - innerR) * 1.8)
+				QMFitText(txt, "LAMENT_Q_Label", tx, ty, maxW, QMAlpha(selected and QM.white or QM.textIdle, a))
+			end
+			if selected then hoveredText = txt end
+		end
+	end
+
+	-- centre: dark disc with the hovered option's name typed in
+	local discR = innerR * 0.9
+	DrawFilledCircle(cx, cy, discR, 72, QMAlpha(Color(20, 20, 20, 230), a))
+	QMArc(cx, cy, 0, 360, discR - 1, discR, QMAlpha(Color(QM.border.r, QM.border.g, QM.border.b, 60), a))
+	if hoveredText ~= qmLastHover then
+		qmLastHover = hoveredText
+		qmHoverTime = RealTime()
+	end
+	if hoveredText and hoveredText ~= "" then
+		local full = string.upper(string.Trim((tostring(hoveredText):gsub("\n", " "))))
+		local chars = math.min(#full, math.floor((RealTime() - qmHoverTime) * 40))
+		local shown = full:sub(1, chars) .. string.rep("#", #full - chars)
+		QMFitText(shown, "LAMENT_Q_Center", cx, cy, discR * 1.7, QMAlpha(QM.white, a))
+	else
+		-- nothing hovered: message of the day (a player quote)
+		local motd, who = QMGetMOTD()
+		if who then motd = "\"" .. motd .. "\"" end
+		local lines = QMWrap(motd, "LAMENT_Q_Label", discR * 1.45, 4)
+		surface.SetFont("LAMENT_Q_Label")
+		local _, lh = surface.GetTextSize("Ag")
+		lh = lh * 1.1
+		local headH = QMUnit(22)
+		local whoH = who and QMUnit(22) or 0
+		local total = headH + #lines * lh + whoH
+		local y = cy - total / 2
+		draw.SimpleText("MESSAGE OF THE DAY", "LAMENT_Q_Tiny", cx, y + headH * 0.4, QMAlpha(QM.textDim, a), TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
+		surface.SetDrawColor(255, 255, 255, 24 * a)
+		surface.DrawRect(cx - discR * 0.35, math.floor(y + headH * 0.85), discR * 0.7, 1)
+		y = y + headH
+		for _, line in ipairs(lines) do
+			draw.SimpleText(line, "LAMENT_Q_Label", cx, y + lh / 2, QMAlpha(QM.textIdle, a), TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
+			y = y + lh
+		end
+		if who then
+			draw.SimpleText("- " .. who, "LAMENT_Q_Tiny", cx, y + whoH * 0.55, QMAlpha(QM.textDim, a), TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
+		end
+	end
+
+	-- top left like the original: big name in your player colour and role in its colour,
+	-- with a dark drop shadow, sliding in from the left (IBM Plex Mono instead of the old font)
+	if not paining then
+		local sw, sh = ScrW(), ScrH()
+		local shadow = Color(0, 0, 0, 255 * a)
+		local name = lply:GetPlayerName()
+		local roleName = (lply.role and lply.role.name) or ""
+		draw.SimpleText(name, "LAMENT_Q_Big", sw * 0.0215 * a, sh * 0.042, shadow, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
+		draw.SimpleText(roleName, "LAMENT_Q_Big", sw * 0.0215 * a, sh * 0.098, shadow, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
+		local pc = lply:GetPlayerColor():ToColor()
+		draw.SimpleText(name, "LAMENT_Q_Big", sw * 0.02 * a, sh * 0.04, Color(pc.r, pc.g, pc.b, 255 * a), TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
+		local rc = (lply.role and lply.role.color) or incoentCol
+		draw.SimpleText(roleName, "LAMENT_Q_Big", sw * 0.02 * a, sh * 0.095, Color(rc.r, rc.g, rc.b, 255 * a), TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
+	end
+end
+
+-- blurred black & white game behind the Q menu, like the ESC menu (drawn before vgui)
+hook.Add("PostDrawHUD", "LAMENT_QMenuBackdrop", function()
+	local pnl = MENUPANELHUYHUY
+	if not IsValid(pnl) or hg_oldradialmenu:GetBool() then return end
+	local mul = pnl:GetAlpha() / 255
+	if mul <= 0 then return end
+	cam.Start2D()
+		if hg.PaintMenuBackgroundMono then
+			hg.PaintMenuBackgroundMono(ScrW(), ScrH(), mul)
+		else
+			surface.SetDrawColor(0, 0, 0, 185 * mul)
+			surface.DrawRect(0, 0, ScrW(), ScrH())
+		end
+	cam.End2D()
+end)
+
 local function CreateRadialMenu(options_arg, bAutoClose)
 	local sizeX, sizeY = ScrW(), ScrH()
 	hg.radialOptions = {}
@@ -541,7 +868,7 @@ local function CreateRadialMenu(options_arg, bAutoClose)
 			end
 		end
 
-		if useOldRadial or hasMultiButtons then
+		if useOldRadial then
 			vecXY.x = x
 			vecXY.y = y
 			local deg = (vecXY:GetNormalized() - vecDown):Angle()
@@ -640,90 +967,7 @@ local function CreateRadialMenu(options_arg, bAutoClose)
 			return
 		end
 
-		local angle = math.deg(math.atan2(y, x)) + 90
-		if angle < 0 then
-			angle = angle + 360
-		end
-
-		local modernHudScale = GetModernRadialHudScale()
-		local outerRadius = scrH * radialModernRadiusMul * modernHudScale * viewLerp
-		local innerRadius = outerRadius * radialModernInnerRadiusMul
-		local slotOrbit = (outerRadius + innerRadius) * 0.5
-		local iconSizeBase = scrH * radialModernIconSizeMul * modernHudScale * viewLerp
-		local hoverBand = iconSizeBase * 0.85
-
-		isMouseOnRadial = optionCount > 0 and distance >= (slotOrbit - hoverBand) and distance <= (slotOrbit + hoverBand)
-		isMouseIntersecting = false
-		current_option_select = 1
-
-		if not isMouseOnRadial then
-			radialSpinAngle = (radialSpinAngle + FrameTime() * radialSpinSpeed) % 360
-		end
-
-		local spinAngle = radialSpinAngle
-
-		if isMouseOnRadial then
-			local relativeAngle = math.NormalizeAngle(angle - spinAngle)
-			if relativeAngle < 0 then
-				relativeAngle = relativeAngle + 360
-			end
-			current_option = math.Clamp(math.floor(relativeAngle / partDeg) + 1, 1, optionCount)
-			isMouseIntersecting = true
-		end
-
-		surface.SetDrawColor(0, 0, 0, radialBackgroundColor.a * viewLerp * 0.85)
-		surface.DrawRect(0, 0, w, h)
-
-		DrawFilledCircle(centerX, centerY, outerRadius, radialDrawSegments, Color(radialRingColor.r, radialRingColor.g, radialRingColor.b, radialRingColor.a * viewLerp))
-		DrawCircleRing(centerX, centerY, outerRadius, outerRadius + ScrH() * 0.0016 * viewLerp, radialDrawSegments, Color(radialOutlineColor.r, radialOutlineColor.g, radialOutlineColor.b, radialOutlineColor.a * viewLerp))
-		DrawCircleRing(centerX, centerY, innerRadius - ScrH() * 0.0016 * viewLerp, innerRadius, radialDrawSegments, Color(radialOutlineColor.r, radialOutlineColor.g, radialOutlineColor.b, radialOutlineColor.a * viewLerp))
-
-		local hoveredText = nil
-
-		for index, option in ipairs(options) do
-			optionSelected[index] = optionSelected[index] or 0
-
-			local selected = isMouseOnRadial and current_option == index
-			optionSelected[index] = LerpFT(0.12, optionSelected[index], selected and 1 or 0)
-
-			local angleDeg = -90 + spinAngle + partDeg * (index - 1) + partDeg * 0.5
-			local angleRad = math.rad(angleDeg)
-			local slotX = centerX + math.cos(angleRad) * slotOrbit
-			local slotY = centerY + math.sin(angleRad) * slotOrbit
-			local slotScale = 1 + optionSelected[index] * 0.12
-
-			local icon = GetRadialIcon(option)
-			local iconSize = iconSizeBase * slotScale
-			if icon then
-				surface.SetMaterial(icon)
-				surface.SetDrawColor(255, 255, 255, (selected and 255 or 225) * viewLerp)
-				local iconAngle = GetRadialIconAngle(option)
-				if iconAngle != 0 then
-					surface.DrawTexturedRectRotated(slotX, slotY, iconSize, iconSize, iconAngle)
-				else
-					surface.DrawTexturedRect(slotX - iconSize * 0.5, slotY - iconSize * 0.5, iconSize, iconSize)
-				end
-			else
-				draw.SimpleText(GetRadialFallbackText(GetRadialText(option)), "HomigradFont", slotX, slotY, Color(radialTextColor.r, radialTextColor.g, radialTextColor.b, 255 * viewLerp), TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
-			end
-
-			if selected then
-				hoveredText = GetRadialText(option)
-			end
-		end
-
-		radialCenterTextAlpha = LerpFT(0.12, radialCenterTextAlpha, hoveredText and 1 or 0)
-		if hoveredText then
-			DrawModernRadialCenterText(hoveredText, centerX, centerY, innerRadius * radialCenterTextWidthMul, Color(radialTextColor.r, radialTextColor.g, radialTextColor.b, 255 * radialCenterTextAlpha * viewLerp))
-		end
-		if !paining then
-			draw.SimpleText(lply:GetPlayerName(),"HomigradFontGigantoNormous",scrW * 0.0215* viewLerp,scrH * 0.042, colBack, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
-			draw.SimpleText( ( (lply.role and lply.role.name) or ""),"HomigradFontGigantoNormous" ,scrW * 0.0215 * viewLerp,scrH * 0.098, colBack, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
-
-			local col = lply:GetPlayerColor():ToColor()
-			draw.SimpleText(lply:GetPlayerName(),"HomigradFontGigantoNormous",scrW * 0.02 * viewLerp,scrH * 0.04, col, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
-			draw.SimpleText( ( (lply.role and lply.role.name) or ""),"HomigradFontGigantoNormous" ,scrW * 0.02 * viewLerp,scrH * 0.095, lply.role and lply.role.color or incoentCol, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
-		end
+		LAMENT_DrawQMenu(self, w, h, options, x, y, distance, viewLerp, paining, optionSelected)
 	end
 end
 

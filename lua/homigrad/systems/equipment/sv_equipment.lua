@@ -1057,10 +1057,12 @@ hg.organism.input_list = hg.organism.input_list or {}
 local torsoDmgScale = {
 	vest1 = 0.6, vest2 = 1.0, vest3 = 0.8, vest4 = 0.8,
 	vest5 = 0.8, vest6 = 0.8, vest7 = 0.8, vest8 = 0.7,
+	vest_police = 1.0, vest_swat = 0.7,
 }
 local headDmgScale = {
 	helmet2 = 1.0, helmet3 = 1.0,
 	helmet5 = 1.0, helmet6 = 1.0, helmet7 = 1.0,
+	helmet_swat = 1.0,
 }
 local faceDmgScale = {
 	mask1 = 1.0,

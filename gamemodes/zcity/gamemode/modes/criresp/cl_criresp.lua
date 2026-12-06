@@ -116,7 +116,7 @@ local function TeamInfo(team_)
 	if team_ == 1 then
 		return {
 			objective = "This is my fucking house, bitches, I can do what I want.",
-			name = submode == "us" and "an Armed Robber" or "a Chechen Terrorist",
+			name = submode == "us" and "an Armed Robber" or "an Anarchist",
 			color1 = Color(228, 49, 49),
 			color2 = Color(228, 49, 49)
 		}
@@ -194,7 +194,7 @@ function MODE:HUDPaint()
 			if endWinner == 1 then
 				title = "CRIMINALS WIN"
 				titleCol = Color(228, 49, 49, a)
-				teamName = submode == "us" and "ARMED ROBBERS" or "CHECHEN TERRORISTS"
+				teamName = submode == "us" and "ARMED ROBBERS" or "ANARCHISTS"
 			else
 				title = "SWAT VICTORY"
 				titleCol = Color(68, 10, 255, a)

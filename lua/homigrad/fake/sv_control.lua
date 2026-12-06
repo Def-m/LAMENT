@@ -443,6 +443,15 @@ local FAKE_LEG_KICK_SHADOW_TIME = 0.001
 local FAKE_LEG_KICK_SHADOW_ANG = 170
 local FAKE_LEG_KICK_SHADOW_DAMP = 60
 
+-- drop kick strength follows how fast you're going: standing still it hits like a normal kick,
+-- at full speed it's a flying wrecking ball. 0 below MIN, 1 at MAX, eased in between.
+local DROPKICK_SPEED_MIN = 60
+local DROPKICK_SPEED_MAX = 700
+local function DropkickPower(speed)
+	local t = math.Clamp((speed - DROPKICK_SPEED_MIN) / (DROPKICK_SPEED_MAX - DROPKICK_SPEED_MIN), 0, 1)
+	return t * t * (3 - 2 * t)
+end
+
 local vecfive = Vector(5,5,5)
 
 local function restoreSlideMaterials(ragdoll)
@@ -1958,12 +1967,28 @@ hook.Add("Ragdoll Collide", "SlideDamage", function(ragdoll, data)
 	local attackerPhys = ragdoll:GetPhysicsObject()
 	local attackerSpeed = IsValid(attackerPhys) and attackerPhys:GetVelocity():Length() or ragdoll:GetVelocity():Length()
 
+	local power = 0
 	if isDropkick then
 		speed = math.max(speed, attackerSpeed)
-		if speed < 260 then return end
+		power = DropkickPower(speed)
 	end
 
-	local dmg = isDropkick and math.Clamp((speed - 180) / 8, 12, 60) or math.Clamp(speed / 25, 2, 20)
+	-- drop kick: normal kick damage when still, up to 48 at full speed
+	local dmg = isDropkick and Lerp(power, 10 * FAKE_LEG_KICK_DAMAGE_MUL, 48) or math.Clamp(speed / 25, 2, 20)
+
+	-- which way it sends them: where you're flying, or where you're facing when you're barely moving
+	local kickDir = data.OurOldVelocity:GetNormalized()
+	if isDropkick then
+		local moveVel = IsValid(attackerPhys) and attackerPhys:GetVelocity() or ragdoll:GetVelocity()
+		moveVel.z = math.max(moveVel.z, 0)
+		if moveVel:Length() > 80 then
+			kickDir = moveVel:GetNormalized()
+		else
+			local ang = ply:EyeAngles()
+			ang[1] = 0
+			kickDir = ang:Forward()
+		end
+	end
 
 	local targetPly = hg.RagdollOwner(hitEnt) or (hitEnt:IsPlayer() and hitEnt)
 	if isDropkick and not ragdoll.dropkickAchievementHit and IsValid(targetPly) and targetPly:IsPlayer() and targetPly:Alive() and targetPly ~= ply then
@@ -1977,8 +2002,18 @@ hook.Add("Ragdoll Collide", "SlideDamage", function(ragdoll, data)
 		dmgInfo:SetAttacker(ply)
 		dmgInfo:SetInflictor(ragdoll)
 		dmgInfo:SetDamagePosition(physObj:GetPos())
-		dmgInfo:SetDamageForce(data.OurOldVelocity:GetNormalized() * dmg * 50)
+		dmgInfo:SetDamageForce(kickDir * dmg * 50)
 		hitEnt:TakeDamageInfo(dmgInfo)
+		if isDropkick then
+			-- physics changes wait a tick: doing them inside the collision callback can crash
+			local force = kickDir * dmg * Lerp(power, FAKE_LEG_KICK_PROP_FORCE_MUL, FAKE_LEG_KICK_PROP_FORCE_MUL * 3.2)
+			local at = data.HitPos
+			timer.Simple(0, function()
+				if not IsValid(hitEnt) then return end
+				local hitPhys = hitEnt:GetPhysicsObject()
+				if IsValid(hitPhys) then hitPhys:ApplyForceOffset(force, at or hitPhys:GetPos()) end
+			end)
+		end
 	else
 		local dmgInfo = DamageInfo()
 		dmgInfo:SetDamage(dmg)
@@ -1986,7 +2021,7 @@ hook.Add("Ragdoll Collide", "SlideDamage", function(ragdoll, data)
 		dmgInfo:SetAttacker(ply)
 		dmgInfo:SetInflictor(ragdoll)
 		dmgInfo:SetDamagePosition(physObj:GetPos())
-		dmgInfo:SetDamageForce(data.OurOldVelocity:GetNormalized() * dmg * 50)
+		dmgInfo:SetDamageForce(kickDir * dmg * 50)
 
 		local hitgroup = HITGROUP_GENERIC
 		if boneName:find("R_Foot") or boneName:find("R_Calf") or boneName:find("R_Thigh") then
@@ -1997,10 +2032,33 @@ hook.Add("Ragdoll Collide", "SlideDamage", function(ragdoll, data)
 
 		hook.Run("HomigradDamage", targetPly, dmgInfo, hitgroup, hg.GetCurrentCharacter(targetPly), dmg * 0.1)
 
-		if isDropkick and targetPly.organism then
-			local speedMul = math.Clamp((speed - 260) / 420, 0, 1)
-			targetPly.organism.painadd = targetPly.organism.painadd + 8 + speedMul * 22
-			targetPly.organism.shock = math.min((targetPly.organism.shock or 0) + 8 + speedMul * 32, 95)
+		if isDropkick then
+			if targetPly.organism then
+				targetPly.organism.painadd = targetPly.organism.painadd + Lerp(power, 2, 24)
+				targetPly.organism.shock = math.min((targetPly.organism.shock or 0) + Lerp(power, 1, 32), 95)
+			end
+
+			-- knockback: a normal kick's shove when still, a launch at full speed
+			local targetRag = targetPly.FakeRagdoll
+			local push = kickDir * Lerp(power, FAKE_LEG_KICK_PLAYER_PUSH, 520) + Vector(0, 0, Lerp(power, 0, 130))
+			if IsValid(targetRag) then
+				-- already ragdolled: push the whole body (next tick, see above)
+				timer.Simple(0, function()
+					if not IsValid(targetRag) then return end
+					for i = 0, targetRag:GetPhysicsObjectCount() - 1 do
+						local p = targetRag:GetPhysicsObjectNum(i)
+						if IsValid(p) then p:AddVelocity(push * 0.6) end
+					end
+				end)
+			elseif targetPly:Alive() then
+				targetPly:SetVelocity(push)
+				-- knocked down as often as a normal kick when still, always when fast
+				if math.Rand(0, 1) <= Lerp(power, FAKE_LEG_KICK_FAKE_CHANCE, 1) then
+					timer.Simple(0, function()
+						if IsValid(targetPly) and targetPly:Alive() and not IsValid(targetPly.FakeRagdoll) then hg.Fake(targetPly) end
+					end)
+				end
+			end
 		end
 	end
 
@@ -2008,7 +2066,11 @@ hook.Add("Ragdoll Collide", "SlideDamage", function(ragdoll, data)
 		ply.organism.stamina.subadd = ply.organism.stamina.subadd + (isDropkick and 12 or 26)
 	end
 
-	ragdoll:EmitSound("kickland" .. math.random(1, 2) .. ".mp3", 75, math.random(95, 110))
+	if isDropkick and power < 0.35 then
+		ragdoll:EmitSound("weapons/melee/blunt_light" .. math.random(1, 8) .. ".wav", 70)
+	else
+		ragdoll:EmitSound("kickland" .. math.random(1, 2) .. ".mp3", 75, math.random(95, 110))
+	end
 end)
 
 hook.Add("PlayerDeath", "homigrad-fake-control", function(ply)
