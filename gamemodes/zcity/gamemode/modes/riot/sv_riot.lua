@@ -425,13 +425,7 @@ local function GiveAnarchyLaw(ply)
     ply:SetPlayerClass("swat")
     GiveSling(ply)
     ply:Give("weapon_hands_sh")
-    hg.AddArmor(ply, sobrVests[math.random(#sobrVests)])
-    if math.random(2) == 1 then
-        hg.AddArmor(ply, "helmet_sobr1")
-        hg.AddArmor(ply, "visor_sobr1")
-    else
-        hg.AddArmor(ply, "helmet_sobr2")
-    end
+    hg.AddArmor(ply, {"vest_swat", "helmet_swat"})
 
     local weaponData = swatWeapons[math.random(#swatWeapons)]
     local primary = GiveWeaponWithAmmo(ply, weaponData[1], 3)

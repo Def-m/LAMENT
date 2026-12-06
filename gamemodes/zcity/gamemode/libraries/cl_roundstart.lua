@@ -15,7 +15,7 @@
 --     occupation = "Doctor" (optional)
 --     extra      = { {text=, color=} , ... } (optional, shown under the occupation)
 --     objective  = "Survive."
---     pose       = "salute" | "scared" | "armed" | "idle"
+--     pose       = "salute" | "scared" | "armed" | "cheer" | "idle"
 --     roleKind   = "killer" | "protector" | "victim" | "neutral" (optional; picks the reveal sound, guessed from role if nil)
 --     sound      = a path or sound entry that overrides the reveal sound (optional; see "role reveal sounds")
 --   }
@@ -62,6 +62,7 @@ local POSE_SEQS = {
 	salute = { "gesture_salute", "taunt_salute" },
 	scared = { "idle_all_scared", "idle_all_cower" },
 	armed  = { "menu_gman", "idle_all_01" },
+	cheer  = { ACT_GMOD_TAUNT_CHEER, "taunt_cheer", "taunt_cheer_base", "idle_all_01" },
 	idle   = { "idle_all_01", "idle_all_02" },
 }
 local FACE_YAW = -35 -- negative = toward the left of the screen
@@ -69,7 +70,13 @@ local POSE_HOLD = { salute = 0.42 } -- freeze one-shot gestures at this point of
 
 local function FindSeq(ent, list)
 	for _, name in ipairs(list) do
-		local s = ent:LookupSequence(name)
+		-- entries can be sequence names or activities (ACT_*), which are resolved from the model itself
+		local s
+		if isnumber(name) then
+			s = ent:SelectWeightedSequence(name)
+		else
+			s = ent:LookupSequence(name)
+		end
 		if s and s >= 0 then return s end
 	end
 	local s = ent:LookupSequence("idle_all_01")
@@ -848,6 +855,7 @@ RS.soundEnabled = RS.soundEnabled or false
 
 local POSE_WORDS = {
 	salute = { "swat", "police", "sobr", "forces", "officer", "soldier", "military", "guard", "cop", "operator", "hero", "judge", "combine", "national" },
+	cheer = { "anarchist" },
 	armed = { "terror", "robber", "criminal", "traitor", "executioner", "gang", "trinity", "shooter", "rebel", "killer", "zoo" },
 }
 function RI.GuessPose(text)

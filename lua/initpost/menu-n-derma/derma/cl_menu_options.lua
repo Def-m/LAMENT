@@ -269,6 +269,13 @@ local settings_clr_verygray = Color(10,10,19,235)
 
 local settings_sw, settings_sh = ScrW(), ScrH()
 local settings_active_category = nil
+-- shorter display names for some categories (the key stays the same)
+local settings_category_display = {
+    ["Serverside gameplay"] = "Serverside",
+}
+local function SettingsCategoryName(key)
+    return string.upper(settings_category_display[key] or key or "")
+end
 local settings_buttons = {}
 local settings_category_buttons = {}
 local settings_content_panel = nil
@@ -380,6 +387,49 @@ local function MMScrollbar(scroll)
     end
 end
 
+-- category / section tabs in a row under the top bar (replaces the old left-hand list).
+-- Drops down from behind the top bar; tabs are sized to their labels and shrink to fit.
+local function MMTabStrip(parent, label, x, y, w, h)
+    local strip = vgui.Create("DPanel", parent)
+    strip:SetSize(w, h)
+    strip:SetPos(x, -h)
+    strip.TargetY = y
+    strip.Tabs = {}
+    strip.Label = label
+    strip.OpenTime = CurTime()
+    strip.Think = function(self)
+        local curX, curY = self:GetPos()
+        if math.abs(curY - self.TargetY) > 0.5 then
+            self:SetPos(curX, Lerp(FrameTime() * 8, curY, self.TargetY))
+        else
+            self:SetPos(curX, self.TargetY)
+        end
+    end
+    strip.Paint = MMPanelPaint
+    function strip:AddTab(btn)
+        btn:SetParent(self)
+        self.Tabs[#self.Tabs + 1] = btn
+        self:InvalidateLayout()
+    end
+    -- tabs share the full width of the strip evenly
+    strip.PerformLayout = function(self, sw, sh)
+        local pad = MenuUnit(8)
+        local gap = MenuUnit(8)
+        local n = #self.Tabs
+        if n == 0 then return end
+        local avail = sw - pad * 2 - gap * (n - 1)
+        local bx = pad
+        for i, btn in ipairs(self.Tabs) do
+            -- last tab takes the leftover pixels so the row ends flush
+            local bw = (i == n) and (sw - pad - bx) or math.floor(avail / n)
+            btn:SetPos(bx, pad)
+            btn:SetSize(bw, sh - pad * 2)
+            bx = bx + bw + gap
+        end
+    end
+    return strip
+end
+
 -- page shell shared by the information page: main menu top bar with RETURN, a list on the left and a
 -- panel on the right (same layout as the settings page)
 local function MMBuildPage(ParentPanel, pageTitle, listTitle, hintText)
@@ -449,28 +499,24 @@ local function MMBuildPage(ParentPanel, pageTitle, listTitle, hintText)
         end
     end
 
-    local sidebar = vgui.Create("DPanel", ParentPanel)
-    sidebar:SetSize(sidebarWidth - gap, bodyH)
-    sidebar:SetPos(-sidebarWidth, bodyY)
-    sidebar.TargetX = gap
-    sidebar.Think = SlideThink
-    sidebar.Paint = MMPanelPaint
-
-    local sidebarHeader = vgui.Create("DPanel", sidebar)
-    sidebarHeader:Dock(TOP)
-    sidebarHeader:SetTall(MenuUnit(40))
-    sidebarHeader.OpenTime = CurTime()
-    sidebarHeader.Paint = function(self, w, h)
-        draw.SimpleText(MMReveal(listTitle, self.OpenTime), "ZCity_SetMM_Small", MenuUnit(14), h * 0.6, mm_text_dim, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
-        surface.SetDrawColor(mm_border.r, mm_border.g, mm_border.b, 50)
-        surface.DrawRect(MenuUnit(10), h - 1, w - MenuUnit(20), 1)
+    local function SlideDownThink(self)
+        local curX, curY = self:GetPos()
+        if math.abs(curY - self.TargetY) > 0.5 then
+            self:SetPos(curX, Lerp(FrameTime() * 8, curY, self.TargetY))
+        else
+            self:SetPos(curX, self.TargetY)
+        end
     end
 
-    local mainW = sw - sidebarWidth - gap * 2
+    -- sections as tabs across the top, content full width underneath
+    local tabH = MenuUnit(64)
+    local sidebar = MMTabStrip(ParentPanel, listTitle, gap, bodyY, sw - gap * 2, tabH)
+
+    local mainW = sw - gap * 2
     local mainPanel = vgui.Create("DPanel", ParentPanel)
-    mainPanel:SetSize(mainW, bodyH)
-    mainPanel:SetPos(sw, bodyY)
-    mainPanel.TargetX = sidebarWidth + gap
+    mainPanel:SetSize(mainW, bodyH - tabH - gap)
+    mainPanel:SetPos(sw, bodyY + tabH + gap)
+    mainPanel.TargetX = gap
     mainPanel.Think = SlideThink
     mainPanel.Paint = MMPanelPaint
 
@@ -505,12 +551,20 @@ local function MMBuildPage(ParentPanel, pageTitle, listTitle, hintText)
     contentHolder:DockMargin(0, 0, 0, MenuUnit(8))
     contentHolder.Paint = function() end
 
+    topBar:MoveToFront() -- keep the bar in front so the list comes out from behind it
+
     return { topBar = topBar, sidebar = sidebar, main = mainPanel, title = headerTitle, hint = headerHint, content = contentHolder, back = GoBack }
 end
 
 local info_sections = {
     {title = "Rank", key = "rank"},
+    {title = "Leaderboard", key = "leaderboard"},
     {title = "Credits", key = "credits"}
+}
+local info_podium_colors = {
+    [1] = Color(232, 190, 70),
+    [2] = Color(205, 205, 212),
+    [3] = Color(205, 135, 70),
 }
 local info_credit_entries = {
     {name = "Wiley", merit = "The main developer of judge.", steamid = "76561199162536724", img = "wiley"},
@@ -708,13 +762,17 @@ if not hg.Leaderboard.NetHooked then
 end
 
 local function SettingsCreateCategoryButton(pParent, strTitle, categoryKey)
-    local btn = MMButton(pParent, string.upper(strTitle), function()
+    local btn = MMButton(pParent, SettingsCategoryName(strTitle), function()
         settings_active_category = categoryKey
         SettingsRefreshContent()
-    end, "ZCity_SetMM_Button", true)
-    btn:Dock(TOP)
-    btn:SetTall(MenuUnit(48))
-    btn:DockMargin(MenuUnit(10), MenuUnit(8), MenuUnit(10), 0)
+    end, "ZCity_SetMM_Button", pParent.AddTab == nil) -- centred when used as a tab
+    if pParent.AddTab then
+        pParent:AddTab(btn)
+    else
+        btn:Dock(TOP)
+        btn:SetTall(MenuUnit(48))
+        btn:DockMargin(MenuUnit(10), MenuUnit(8), MenuUnit(10), 0)
+    end
     btn.CategoryKey = categoryKey
     btn.IsActive = function(self) return settings_active_category == self.CategoryKey end
     settings_category_buttons[#settings_category_buttons + 1] = btn
@@ -748,7 +806,7 @@ function SettingsRefreshContent()
     end
 
     if IsValid(settings_header_label) then
-        settings_header_label:SetText(settings_active_category:upper())
+        settings_header_label:SetText(SettingsCategoryName(settings_active_category))
     end
 
     local scroll = vgui.Create("DScrollPanel", settings_content_panel)
@@ -1033,31 +1091,11 @@ function hg.DrawSettings(ParentPanel)
     local bodyH = settings_sh - bodyY - gap
     local sidebarWidth = math.floor(settings_sw / 3.6)
 
-    -- categories on the left
-    local sidebar = vgui.Create("DPanel", ParentPanel)
+    -- categories as tabs across the top, options full width underneath
+    local tabH = MenuUnit(64)
+    local sidebar = MMTabStrip(ParentPanel, "CATEGORIES", gap, bodyY, settings_sw - gap * 2, tabH)
     settings_sidebar_panel = sidebar
-    sidebar:SetSize(sidebarWidth - gap, bodyH)
-    sidebar:SetPos(-sidebarWidth, bodyY)
-    sidebar.TargetX = gap
-    sidebar.Think = function(self)
-        local curX, curY = self:GetPos()
-        if math.abs(curX - self.TargetX) > 0.5 then
-            self:SetPos(Lerp(FrameTime() * 8, curX, self.TargetX), curY)
-        else
-            self:SetPos(self.TargetX, curY)
-        end
-    end
-    sidebar.Paint = MMPanelPaint
-
-    local sidebarHeader = vgui.Create("DPanel", sidebar)
-    sidebarHeader:Dock(TOP)
-    sidebarHeader:SetTall(MenuUnit(40))
-    sidebarHeader.OpenTime = CurTime()
-    sidebarHeader.Paint = function(self, w, h)
-        draw.SimpleText(MMReveal("CATEGORIES", self.OpenTime), "ZCity_SetMM_Small", MenuUnit(14), h * 0.6, mm_text_dim, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
-        surface.SetDrawColor(mm_border.r, mm_border.g, mm_border.b, 50)
-        surface.DrawRect(MenuUnit(10), h - 1, w - MenuUnit(20), 1)
-    end
+    topBar:MoveToFront() -- keep the bar in front so the tabs come out from behind it
 
     for categoryName, _ in SortedPairs(hg.settings.tbl) do
         if (categoryName == "Debug" or categoryName == "Serverside gameplay") and not isSuperAdmin then
@@ -1068,13 +1106,13 @@ function hg.DrawSettings(ParentPanel)
     SettingsCreateCategoryButton(sidebar, "Keybinds", "Keybinds")
 
     -- the selected category's options
-    local mainW = settings_sw - sidebarWidth - gap * 2
+    local mainW = settings_sw - gap * 2
     settings_entry_width = mainW
     local mainPanel = vgui.Create("DPanel", ParentPanel)
     settings_main_panel = mainPanel
-    mainPanel:SetSize(mainW, bodyH)
-    mainPanel:SetPos(settings_sw, bodyY)
-    mainPanel.TargetX = sidebarWidth + gap
+    mainPanel:SetSize(mainW, bodyH - tabH - gap)
+    mainPanel:SetPos(settings_sw, bodyY + tabH + gap)
+    mainPanel.TargetX = gap
     mainPanel.Think = function(self)
         local curX, curY = self:GetPos()
         if math.abs(curX - self.TargetX) > 0.5 then
@@ -1100,7 +1138,7 @@ function hg.DrawSettings(ParentPanel)
     headerTitle:SetContentAlignment(1)
     headerTitle:SetFont("ZCity_SetMM_Title")
     headerTitle:SetTextColor(mm_text)
-    headerTitle:SetText(settings_active_category and settings_active_category:upper() or "SETTINGS")
+    headerTitle:SetText(settings_active_category and SettingsCategoryName(settings_active_category) or "SETTINGS")
     headerTitle:SetWide(mainW - MenuUnit(32))
     settings_header_label = headerTitle
 
@@ -1497,9 +1535,13 @@ local function InfoCreateSectionButton(pParent, strTitle, sectionKey)
     local btn = MMButton(pParent, string.upper(strTitle), function()
         info_active_section = sectionKey
         InfoRefreshContent()
-    end, "ZCity_SetMM_Button", true)
-    btn:Dock(TOP)
-    btn:SetTall(MenuUnit(48))
+    end, "ZCity_SetMM_Button", pParent.AddTab == nil) -- centred when used as a tab
+    if pParent.AddTab then
+        pParent:AddTab(btn)
+    else
+        btn:Dock(TOP)
+        btn:SetTall(MenuUnit(48))
+    end
     btn:DockMargin(MenuUnit(10), MenuUnit(8), MenuUnit(10), 0)
     btn.SectionKey = sectionKey
     btn.SectionDisabled = disabled
@@ -1651,6 +1693,19 @@ function InfoRefreshContent()
             bandLabel:SetPos(0, medalLabel:GetY() + MenuUnit(22))
             bandLabel:SetSize(w, MenuUnit(24))
             self:SetTall(bandLabel:GetY() + bandLabel:GetTall() + MenuUnit(10))
+        end
+
+        -- personal grade (same card as the account screen; hg.PlayerGrade lives in the experience library)
+        if hg.PlayerGrade and hg.PlayerGrade.PaintCard then
+            hg.PlayerGrade.Request(LocalPlayer(), true)
+            local gradeCard = vgui.Create("DPanel", scroll)
+            gradeCard:Dock(TOP)
+            gradeCard:DockMargin(0, 0, 0, MenuUnit(18))
+            gradeCard:SetTall(MenuUnit(330))
+            gradeCard.Paint = function(self, w, h)
+                MMBox(w, h, 0)
+                hg.PlayerGrade.PaintCard(LocalPlayer(), w, h, "PERSONAL GRADE")
+            end
         end
 
         local statsTitle = vgui.Create("DLabel", scroll)
@@ -1952,22 +2007,35 @@ function InfoRefreshContent()
                 row:SetTall(MenuUnit(64))
                 row.PlayerData = rowData
                 row.HoverLerp = 0
+                local isMe = IsValid(LocalPlayer()) and rowData.steamid == LocalPlayer():SteamID64()
                 row.Paint = function(self, w, h)
                     self.HoverLerp = LerpFT(0.18, self.HoverLerp or 0, self:IsHovered() and 1 or 0)
-                    surface.SetMaterial(info_row_gradient)
-                    surface.SetDrawColor(85, 85, 85, 120 + 40 * self.HoverLerp)
-                    surface.DrawTexturedRect(0, 0, w, h)
-                    surface.SetDrawColor(0, 0, 0, 145)
-                    surface.DrawRect(0, 0, w, h)
-                    surface.SetDrawColor(255, 255, 255, 30 + 55 * self.HoverLerp)
-                    surface.DrawOutlinedRect(0, 0, w, h, 1)
-                    surface.SetDrawColor(settings_color_whitey.r, settings_color_whitey.g, settings_color_whitey.b, rowRank <= 3 and 185 or 95)
-                    surface.DrawRect(0, 0, MenuUnit(2), h)
-                    draw.SimpleText("#" .. rowRank, "ZCity_SetMM_Row", MenuUnit(15), h / 2, settings_color_whitey, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
-                    draw.SimpleText(self.PlayerData.name, "ZCity_SetMM_Row", MenuUnit(96), MenuUnit(22), settings_color_text, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
-                    draw.SimpleText(string.format("K/D %.2f", self.PlayerData.kd), "ZCity_SetMM_Small", MenuUnit(96), MenuUnit(43), settings_color_text_dim, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
-                    draw.SimpleText("XP " .. self.PlayerData.xp, "ZCity_SetMM_Small", w - MenuUnit(54), MenuUnit(22), settings_color_text_dim, TEXT_ALIGN_RIGHT, TEXT_ALIGN_CENTER)
-                    draw.SimpleText("K " .. math.floor(self.PlayerData.kills) .. "  D " .. math.floor(self.PlayerData.deaths), "ZCity_SetMM_Small", w - MenuUnit(18), MenuUnit(43), settings_color_text_dim, TEXT_ALIGN_RIGHT, TEXT_ALIGN_CENTER)
+                    -- same card as the menu buttons; your own row stays lit
+                    MMBox(w, h, self.HoverLerp, isMe)
+                    local podium = info_podium_colors[rowRank]
+                    if podium then
+                        surface.SetDrawColor(podium.r, podium.g, podium.b, 220)
+                        surface.DrawRect(0, 0, MenuUnit(3), h)
+                    end
+                    local d = self.PlayerData
+                    draw.SimpleText("#" .. rowRank, "ZCity_SetMM_Row", MenuUnit(16), h / 2, podium or mm_text_dim, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
+                    draw.SimpleText(d.name, "ZCity_SetMM_Row", MenuUnit(96), h * 0.36, isMe and mm_accent or mm_text, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
+                    draw.SimpleText(hg.Leaderboard.GetMedalName(d) .. (isMe and "  /  YOU" or ""), "ZCity_SetMM_Small", MenuUnit(96), h * 0.68, mm_text_dim, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
+
+                    -- stat columns on the right (right-aligned, left of the medal)
+                    local right = w - MenuUnit(64)
+                    local cols = {
+                        {"K/D", string.format("%.2f", d.kd or 0)},
+                        {"KILLS", tostring(math.floor(d.kills or 0))},
+                        {"SKILL", string.format("%.2f", d.skill or 0)},
+                        {"XP", tostring(d.xp or 0)},
+                    }
+                    local colW = MenuUnit(86)
+                    for i, c in ipairs(cols) do
+                        local cx = right - (i - 1) * colW
+                        draw.SimpleText(c[2], "ZCity_SetMM_Row", cx, h * 0.38, mm_text, TEXT_ALIGN_RIGHT, TEXT_ALIGN_CENTER)
+                        draw.SimpleText(c[1], "ZCity_SetMM_Small", cx, h * 0.7, mm_text_dim, TEXT_ALIGN_RIGHT, TEXT_ALIGN_CENTER)
+                    end
                 end
 
                 local avatar = vgui.Create("AvatarImage", row)
@@ -1981,9 +2049,9 @@ function InfoRefreshContent()
                 end
 
                 local medal = vgui.Create("DPanel", row)
-                medal:SetSize(MenuUnit(28), MenuUnit(28))
+                medal:SetSize(MenuUnit(36), MenuUnit(36))
                 row.PerformLayout = function(self, w, h)
-                    medal:SetPos(w - MenuUnit(48), MenuUnit(8))
+                    medal:SetPos(w - MenuUnit(50), math.floor((h - MenuUnit(36)) / 2))
                 end
                 medal.Paint = function(self, w, h)
                     local band, med = hg.Leaderboard.GetAwards(rowData)
@@ -2005,11 +2073,25 @@ function InfoRefreshContent()
             end
         end
 
+        -- poll the leaderboard, but only rebuild the rows when it actually changed
+        local lastSignature = nil
+        local function LeaderSignature()
+            local sig = {}
+            for i, d in ipairs(hg.Leaderboard.Get(10)) do
+                sig[i] = tostring(d.steamid) .. ":" .. tostring(d.xp) .. ":" .. tostring(d.kills) .. ":" .. tostring(d.deaths)
+            end
+            return table.concat(sig, "|")
+        end
         scroll.Think = function()
             if lastRefresh > CurTime() then return end
             lastRefresh = CurTime() + 2
-            RebuildRows()
+            local sig = LeaderSignature()
+            if sig ~= lastSignature then
+                lastSignature = sig
+                RebuildRows()
+            end
         end
+        lastSignature = LeaderSignature()
         RebuildRows()
 
     elseif sectionKey == "credits" then

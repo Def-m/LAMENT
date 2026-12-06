@@ -485,8 +485,8 @@ local function OpenPlayerSoundSettings(selfa, ply)
 	end
 
 	function volumeSlider:Paint(w,h)
-		draw.RoundedBox( 0, 0, 0, w, h, Color( 0, 0, 0 ) )
-		draw.RoundedBox( 0, 0, 0, w*self:GetSlideX(), h, Color( 255, 0, 0 ) )
+		draw.RoundedBox( 0, 0, 0, w, h, Color( 20, 20, 20, 235 ) )
+		draw.RoundedBox( 0, 0, 0, w*self:GetSlideX(), h, Color( 150, 150, 150, 235 ) )
 		draw.DrawText( ( math.Round( 100*self:GetSlideX(), 0 ) ).."%", "DermaDefault", w/2, h/4, color_white, TEXT_ALIGN_CENTER )
 	end
 	function volumeSlider.Knob.Paint(self) end
@@ -526,17 +526,34 @@ hook.Add("Player_Death", "fixSpectatorVoiceEffect", function(ply)
 	end
 end)
 
+-- scoreboard, styled like the ESC menu / round stats / loadout pages
+-- (blurred b&w backdrop, slide-in top + bottom bars, appearance-editor palette)
 local SB = {
-	bg       = Color(10, 10, 19, 235),
-	panel    = Color(20, 20, 30, 120),
-	header   = Color(15, 15, 20, 165),
-	line     = Color(255, 255, 255, 90),
-	text     = Color(225, 225, 225),
-	textDim  = Color(160, 160, 160),
-	white    = Color(255, 255, 255, 240),
-	accent   = Color(255, 255, 255, 240),
-	grip     = Color(60, 60, 60, 180),
+	bar      = Color(28, 28, 28, 180),
+	border   = Color(180, 180, 180),
+	btn      = Color(31, 31, 31, 205),
+	btnHover = Color(48, 48, 48, 235),
+	accent   = Color(225, 225, 225),
+	white    = Color(240, 240, 240, 240),
+	text     = Color(220, 220, 220),
+	textIdle = Color(188, 188, 188),
+	textDim  = Color(140, 140, 140),
+	label    = Color(132, 132, 132),
+	grip     = Color(90, 90, 90, 200),
 }
+-- ULX role colours (anything else falls back to light grey)
+local SB_ROLE_COLORS = {
+	user       = Color(80, 150, 255),
+	operator   = Color(255, 210, 60),
+	admin      = Color(40, 200, 120),
+	superadmin = Color(170, 90, 255),
+}
+local function SB_RoleColor(ply)
+	local group = IsValid(ply) and string.lower(ply:GetUserGroup() or "user") or "user"
+	return SB_ROLE_COLORS[group] or SB.textIdle
+end
+local SB_SOUND_HOVER = "ui/rem_hover.wav"
+local SB_SOUND_SELECT = "ui/rem_select.wav"
 
 local function SB_Unit(n)
 	return math.floor(n * math.min(ScrW(), ScrH()) / 1000)
@@ -544,30 +561,47 @@ end
 
 local function CreateScoreboardFonts()
 	local scale = math.min(ScrW(), ScrH()) / 1000
-
-	surface.CreateFont("ZCity_SB_Header", {
-		font = "Verily Serif Mono",
-		size = math.max(18, math.floor(30 * scale)),
-		weight = 300,
-	})
-	surface.CreateFont("ZCity_SB_Title", {
-		font = "Verily Serif Mono",
-		size = math.max(15, math.floor(22 * scale)),
-		weight = 300,
-	})
-	surface.CreateFont("ZCity_SB_Row", {
-		font = "Verily Serif Mono",
-		size = math.max(13, math.floor(18 * scale)),
-		weight = 300,
-	})
-	surface.CreateFont("ZCity_SB_Tiny", {
-		font = "Verily Serif Mono",
-		size = math.max(11, math.floor(14 * scale)),
-		weight = 300,
-	})
+	local mono = "IBM Plex Mono"
+	surface.CreateFont("ZCity_SB_Header", { font = mono, size = math.max(14, math.floor(24 * scale)), weight = 400, antialias = true })
+	surface.CreateFont("ZCity_SB_Title", { font = mono, size = math.max(18, math.floor(38 * scale)), weight = 400, antialias = true })
+	surface.CreateFont("ZCity_SB_Button", { font = mono, size = math.max(14, math.floor(22 * scale)), weight = 400, antialias = true })
+	surface.CreateFont("ZCity_SB_Row", { font = mono, size = math.max(13, math.floor(19 * scale)), weight = 400, antialias = true })
+	surface.CreateFont("ZCity_SB_Small", { font = mono, size = math.max(12, math.floor(17 * scale)), weight = 400, antialias = true })
+	surface.CreateFont("ZCity_SB_Tiny", { font = mono, size = math.max(11, math.floor(14 * scale)), weight = 400, antialias = true })
 end
 hook.Add("OnScreenSizeChanged", "ZCity_Scoreboard_Fonts", CreateScoreboardFonts)
 CreateScoreboardFonts()
+
+-- same backdrop as the ESC menu: the live game, blurred and drained of colour.
+-- drawn in PostDrawHUD (before vgui) so the blur never picks up the scoreboard itself
+hook.Add("PostDrawHUD", "ZCity_ScoreboardBackdrop", function()
+	local menu = scoreBoardMenu or hg.ScoreboardClosing
+	if not IsValid(menu) then return end
+	-- the ESC menu / account screen already paint their own backdrop
+	if IsValid(hg.MenuBackdropOwner) and IsValid(hg.MenuBackdropOwner.BackgroundLayer) then return end
+	if zb and zb.Experience and IsValid(zb.Experience.OpenedAccount) then return end
+	local mul = menu:GetAlpha() / 255
+	if mul <= 0 then return end
+
+	local top, bottom = 0, ScrH()
+	if IsValid(menu.topBar) then
+		local _, by = menu.topBar:LocalToScreen(0, 0)
+		top = math.max(by + menu.topBar:GetTall(), 0)
+	end
+	if IsValid(menu.bottomBar) then
+		local _, by = menu.bottomBar:LocalToScreen(0, 0)
+		bottom = math.min(by, ScrH())
+	end
+
+	cam.Start2D()
+		if hg.PaintMenuBackgroundMono then
+			hg.PaintMenuBackgroundMono(ScrW(), ScrH(), mul, top, bottom, menu.Closing and (1 - mul) or 0)
+		else
+			surface.SetDrawColor(8, 8, 8, 220 * mul)
+			surface.DrawRect(0, 0, ScrW(), ScrH())
+		end
+	cam.End2D()
+end)
 
 local function SB_StyleScrollBar(scroll)
 	local bar = scroll:GetVBar()
@@ -578,170 +612,228 @@ local function SB_StyleScrollBar(scroll)
 		surface.DrawRect(0, 0, w, h)
 	end
 	function bar.btnGrip:Paint(w, h)
-		draw.RoundedBox(2, 1, 1, w - 2, h - 2, self:IsHovered() and SB.white or SB.grip)
+		draw.RoundedBox(2, 0, 0, w, h, self:IsHovered() and SB.accent or SB.grip)
 	end
 end
 
-local function SB_MakeButton(parent, label, getActive, onClick)
+-- buttons: the ESC menu's look (rounded box, border, accent strip on hover, typed-in label)
+-- mixed with the original scoreboard's underline that lights up while a toggle is on.
+-- getActive (optional) keeps it lit as a toggle; getLabel (optional) lets the text change
+local function SB_MakeButton(parent, label, getActive, onClick, getLabel)
 	local btn = vgui.Create("DButton", parent)
 	btn:SetText("")
 	btn.HoverLerp = 0
+	btn.ActiveLerp = 0
+	btn.OpenTime = CurTime()
+	btn.LastLabel = label
+
 	function btn:Think()
-		self.HoverLerp = LerpFT(0.18, self.HoverLerp or 0, self:IsHovered() and 1 or 0)
+		local hovered = self:IsHovered()
+		if hovered and not self.WasHovered then surface.PlaySound(SB_SOUND_HOVER) end
+		self.WasHovered = hovered
+		self.HoverLerp = LerpFT(0.2, self.HoverLerp or 0, hovered and 1 or 0)
+		self.ActiveLerp = LerpFT(0.2, self.ActiveLerp or 0, (getActive and getActive()) and 1 or 0)
 	end
+
 	function btn:Paint(w, h)
-		local on = getActive and getActive() or false
-		surface.SetDrawColor(20, 20, 30, 120 + 45 * self.HoverLerp)
-		surface.DrawRect(0, 0, w, h)
-		if on then
-			surface.SetDrawColor(SB.accent.r, SB.accent.g, SB.accent.b, 55)
+		local hl = self.HoverLerp or 0
+		local al = self.ActiveLerp or 0
+		local hovered = self:IsHovered()
+		draw.RoundedBox(3, 0, 0, w, h, hovered and SB.btnHover or SB.btn)
+		if al > 0.01 then
+			surface.SetDrawColor(SB.accent.r, SB.accent.g, SB.accent.b, 30 * al)
 			surface.DrawRect(0, 0, w, h)
 		end
-		surface.SetDrawColor(255, 255, 255, 40 + 70 * self.HoverLerp)
+		surface.SetDrawColor(SB.border.r, SB.border.g, SB.border.b, 45 + 100 * math.max(hl, al * 0.6))
 		surface.DrawOutlinedRect(0, 0, w, h, 1)
-		surface.SetDrawColor(on and SB.accent.r or 255, on and SB.accent.g or 255, on and SB.accent.b or 255, on and 220 or 55)
-		surface.DrawRect(0, h - SB_Unit(1), w, SB_Unit(1))
-		draw.SimpleText(label, "ZCity_SB_Row", w / 2, h / 2, on and SB.white or SB.text, TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
+
+		-- accent strip on the left (menu)
+		if hl > 0.01 then
+			surface.SetDrawColor(SB.accent.r, SB.accent.g, SB.accent.b, 210 * hl)
+			surface.DrawRect(0, 0, SB_Unit(3), h)
+		end
+		-- underline (original scoreboard), bright while active
+		surface.SetDrawColor(SB.accent.r, SB.accent.g, SB.accent.b, 45 + 175 * al)
+		surface.DrawRect(1, h - SB_Unit(2), w - 2, SB_Unit(2))
+
+		local text = getLabel and getLabel() or label
+		if text ~= self.LastLabel then
+			self.LastLabel = text
+			self.OpenTime = CurTime()
+		end
+		local chars = math.min(#text, math.floor((CurTime() - (self.OpenTime or 0)) * 22))
+		local shown = text:sub(1, chars) .. string.rep("#", #text - chars)
+		draw.SimpleText(shown, "ZCity_SB_Row", w / 2, h / 2, (hovered or al > 0.5) and SB.white or SB.textIdle, TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
 	end
-	btn.DoClick = onClick
+
+	function btn:DoClick()
+		surface.PlaySound(SB_SOUND_SELECT)
+		onClick()
+	end
 	return btn
 end
 
-function GM:ScoreboardShow()
-	if IsValid(scoreBoardMenu) then
-		scoreBoardMenu:Remove()
-		scoreBoardMenu = nil
+local function SB_Close(instant)
+	local menu = scoreBoardMenu
+	scoreBoardMenu = nil
+	if not IsValid(menu) then return end
+	if instant then menu:Remove() return end
+	if menu.Closing then return end
+	menu.Closing = true
+	hg.ScoreboardClosing = menu
+	menu:SetMouseInputEnabled(false)
+	if IsValid(menu.topBar) then
+		menu.topBar:Stop()
+		menu.topBar:MoveTo(0, -menu.topBar:GetTall(), 0.25, 0, 0.3)
 	end
+	if IsValid(menu.bottomBar) then
+		menu.bottomBar:Stop()
+		menu.bottomBar:MoveTo(0, ScrH(), 0.25, 0, 0.3)
+	end
+	menu:AlphaTo(0, 0.25, 0, function()
+		if IsValid(menu) then menu:Remove() end
+		if hg.ScoreboardClosing == menu then hg.ScoreboardClosing = nil end
+	end)
+end
+
+function GM:ScoreboardShow()
+	SB_Close(true)
+	if IsValid(hg.ScoreboardClosing) then hg.ScoreboardClosing:Remove() end
+	hg.ScoreboardClosing = nil
 	Dynamic = 0
 
 	local lp = LocalPlayer()
 	local disappearance = lp:GetNetVar("disappearance", nil)
-	local roundName = CurrentRound().name
-	local serverName = GetHostName() or "ZCity | Developer Server | #01"
+	local round = CurrentRound()
+	local roundName = round and round.name or ""
+	local serverName = GetHostName() or "LAMENT"
+	local mapName = string.upper(game.GetMap())
+	local modeName = (round and (round.PrintName or round.name)) and string.upper(round.PrintName or round.name) or ""
 
-	local sizeX = ScrW()
-	local sizeY = ScrH()
 	local showingSpectators = false
 	local nextSpectators = false
 	local pageAlpha = 255
 	local switchingPage = false
-	local gradient = Material("vgui/gradient-l")
 
-	scoreBoardMenu = vgui.Create("ZFrame")
-	scoreBoardMenu:SetSize(sizeX, sizeY)
-	scoreBoardMenu:SetPos(0, 0)
-	scoreBoardMenu:MakePopup()
-	scoreBoardMenu:SetKeyboardInputEnabled(false)
-	scoreBoardMenu:ShowCloseButton(false)
-	scoreBoardMenu:SetColorBG(Color(10, 10, 19, 252))
-	scoreBoardMenu:SetColorBR(SB.accent)
-	scoreBoardMenu:SetBlurStrengh(4)
-	scoreBoardMenu:SetAlpha(0)
-	scoreBoardMenu.OpenAlpha = 0
-	scoreBoardMenu.Think = function(pnl)
-		if pnl.Closing then return end
-		pnl.OpenAlpha = math.Approach(pnl.OpenAlpha, 255, FrameTime() * 700)
-		pnl:SetAlpha(pnl.OpenAlpha)
-		pnl:SetPos(0, 0)
-	end
+	local menu = vgui.Create("EditablePanel")
+	scoreBoardMenu = menu
+	menu:SetSize(ScrW(), ScrH())
+	menu:SetPos(0, 0)
+	menu:MakePopup()
+	menu:SetKeyboardInputEnabled(false)
+	menu:SetAlpha(0)
+	menu:AlphaTo(255, 0.15, 0)
+	menu.Paint = function() end
 
-	local header = vgui.Create("DPanel", scoreBoardMenu)
-	header:Dock(TOP)
-	header:SetTall(SB_Unit(92))
-	header.Paint = function(pnl, w, h)
-		surface.SetDrawColor(0, 0, 0, 215)
+	-- top bar: server / mode on the left, counts on the right
+	local barH = SB_Unit(64)
+	local topBar = vgui.Create("DPanel", menu)
+	menu.topBar = topBar
+	topBar:SetSize(ScrW(), barH)
+	topBar:SetPos(0, -barH)
+	topBar:MoveTo(0, 0, 0.35, 0, 0.3)
+	topBar.Paint = function(pnl, w, h)
+		surface.SetDrawColor(SB.bar)
 		surface.DrawRect(0, 0, w, h)
-		surface.SetDrawColor(SB.line)
-		surface.DrawRect(0, h - SB_Unit(1), w, SB_Unit(1))
+		surface.SetDrawColor(SB.border.r, SB.border.g, SB.border.b, 50)
+		surface.DrawRect(0, h - 1, w, 1)
+
+		local pad = SB_Unit(14)
+		draw.SimpleText(serverName, "ZCity_SB_Header", pad, h * 0.34, SB.text, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
+		local sub = modeName ~= "" and (modeName .. "  /  " .. mapName) or mapName
+		draw.SimpleText(sub, "ZCity_SB_Small", pad, h * 0.72, SB.textDim, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
 
 		local frame = engine.ServerFrameTime()
 		local tick = frame > 0 and math.Round(1 / frame) or 0
-		draw.SimpleText(serverName, "ZCity_SB_Header", w / 2, h / 2, SB.white, TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
-		draw.SimpleText("SV TICK  " .. tick, "ZCity_SB_Tiny", w - SB_Unit(18), h / 2, SB.textDim, TEXT_ALIGN_RIGHT, TEXT_ALIGN_CENTER)
+		draw.SimpleText(player.GetCount() .. " / " .. game.MaxPlayers() .. " PLAYERS", "ZCity_SB_Header", w - pad, h * 0.34, SB.text, TEXT_ALIGN_RIGHT, TEXT_ALIGN_CENTER)
+		draw.SimpleText("sv tick: " .. tick, "ZCity_SB_Small", w - pad, h * 0.72, SB.textDim, TEXT_ALIGN_RIGHT, TEXT_ALIGN_CENTER)
 	end
 
-	local footer = vgui.Create("DPanel", scoreBoardMenu)
-	footer:Dock(BOTTOM)
-	footer:SetTall(SB_Unit(50))
-	footer.Paint = function(pnl, w, h)
-		surface.SetDrawColor(0, 0, 0, 215)
+	-- bottom bar with the actions
+	local bottomH = SB_Unit(56)
+	local bottomBar = vgui.Create("DPanel", menu)
+	menu.bottomBar = bottomBar
+	bottomBar:SetSize(ScrW(), bottomH)
+	bottomBar:SetPos(0, ScrH())
+	bottomBar:MoveTo(0, ScrH() - bottomH, 0.35, 0, 0.3)
+	bottomBar.Paint = function(pnl, w, h)
+		surface.SetDrawColor(SB.bar)
 		surface.DrawRect(0, 0, w, h)
-		surface.SetDrawColor(SB.line)
-		surface.DrawRect(0, 0, w, SB_Unit(1))
-	end
-
-	local teamBtn
-	if lp:Team() ~= TEAM_SPECTATOR then
-		teamBtn = SB_MakeButton(footer, "JOIN SPECTATORS", nil, function()
-			net.Start("ZB_SpecMode")
-				net.WriteBool(true)
-			net.SendToServer()
-			if IsValid(scoreBoardMenu) then scoreBoardMenu:Remove() scoreBoardMenu = nil end
-		end)
-	else
-		teamBtn = SB_MakeButton(footer, "JOIN PLAYERS", nil, function()
-			net.Start("ZB_SpecMode")
-				net.WriteBool(false)
-			net.SendToServer()
-			if IsValid(scoreBoardMenu) then scoreBoardMenu:Remove() scoreBoardMenu = nil end
-		end)
+		surface.SetDrawColor(SB.border.r, SB.border.g, SB.border.b, 50)
+		surface.DrawRect(0, 0, w, 1)
 	end
 
 	local RefreshRows
-	local viewBtn = SB_MakeButton(footer, "SPECTATORS", function() return showingSpectators end, function()
+	local UpdateDrawer
+	local selectedPly
+	local viewBtn = SB_MakeButton(bottomBar, "SPECTATORS", function() return showingSpectators end, function()
 		if switchingPage then return end
 		nextSpectators = not showingSpectators
 		switchingPage = true
-	end)
+	end, function() return showingSpectators and "PLAYERS" or "SPECTATORS" end)
 
-	local muteSpectBtn = SB_MakeButton(footer, "MUTE SPECTATORS", function() return hg.mutespect end, function()
+	local muteSpectBtn = SB_MakeButton(bottomBar, "MUTE SPECTATORS", function() return hg.mutespect end, function()
 		hg.mutespect = !hg.mutespect
 		ApplyScoreboardVoiceMutes()
 	end)
 
-	local muteAllBtn = SB_MakeButton(footer, "MUTE ALL", function() return hg.muteall end, function()
+	local muteAllBtn = SB_MakeButton(bottomBar, "MUTE ALL", function() return hg.muteall end, function()
 		hg.muteall = !hg.muteall
 		ApplyScoreboardVoiceMutes()
 	end)
 
-	footer.PerformLayout = function(pnl, w, h)
-		local bh = SB_Unit(30)
+	local isSpec = lp:Team() == TEAM_SPECTATOR
+	local teamBtn = SB_MakeButton(bottomBar, isSpec and "JOIN PLAYERS" or "JOIN SPECTATORS", nil, function()
+		net.Start("ZB_SpecMode")
+			net.WriteBool(not isSpec)
+		net.SendToServer()
+		SB_Close()
+	end)
+
+	-- original layout: view toggle on the left, mutes centred, team switch on the right
+	bottomBar.PerformLayout = function(pnl, w, h)
+		local bh = SB_Unit(36)
 		local pad = SB_Unit(14)
 		local y = (h - bh) * 0.5
-
 		local viewW = SB_Unit(145)
 		local teamW = SB_Unit(170)
 		local muteSpectW = SB_Unit(190)
 		local muteAllW = SB_Unit(130)
 		local gap = SB_Unit(10)
-		local muteTotalW = muteSpectW + muteAllW + gap
+		local muteX = math.floor((w - (muteSpectW + muteAllW + gap)) / 2)
 		viewBtn:SetSize(viewW, bh)
 		viewBtn:SetPos(pad, y)
 		muteSpectBtn:SetSize(muteSpectW, bh)
-		muteSpectBtn:SetPos(math.floor((w - muteTotalW) / 2), y)
+		muteSpectBtn:SetPos(muteX, y)
 		muteAllBtn:SetSize(muteAllW, bh)
-		muteAllBtn:SetPos(math.floor((w - muteTotalW) / 2) + muteSpectW + gap, y)
+		muteAllBtn:SetPos(muteX + muteSpectW + gap, y)
 		teamBtn:SetSize(teamW, bh)
 		teamBtn:SetPos(w - pad - teamW, y)
 	end
 
-	local body = vgui.Create("DPanel", scoreBoardMenu)
-	body:Dock(FILL)
-	body:DockMargin(SB_Unit(10), SB_Unit(8), SB_Unit(10), SB_Unit(8))
+	-- player list in the middle, between the bars
+	local body = vgui.Create("DPanel", menu)
+	body:SetPos(0, barH)
+	body:SetSize(ScrW(), ScrH() - barH - bottomH)
 	body.Paint = function() end
 	body.Think = function()
 		if switchingPage then
-			pageAlpha = math.Approach(pageAlpha, 0, FrameTime() * 850)
+			pageAlpha = math.Approach(pageAlpha, 0, FrameTime() * 1400)
 			if pageAlpha <= 0 then
 				showingSpectators = nextSpectators
+				selectedPly = nil
 				RefreshRows()
 				switchingPage = false
 			end
 		else
-			pageAlpha = math.Approach(pageAlpha, 255, FrameTime() * 850)
+			pageAlpha = math.Approach(pageAlpha, 255, FrameTime() * 1400)
 		end
-
 		if IsValid(body.List) then body.List:SetAlpha(pageAlpha) end
+		if UpdateDrawer then UpdateDrawer() end
+	end
+	-- clicking empty space closes the player options tab
+	body.OnMousePressed = function()
+		selectedPly = nil
 	end
 
 	local function RequestPlayerXP(ply)
@@ -754,138 +846,293 @@ function GM:ScoreboardShow()
 		return true
 	end
 
-	local function MakeColumn()
-		local column = vgui.Create("DPanel", body)
-		column.TitleText = ""
-		column.Paint = function(pnl, w, h)
-			draw.SimpleText(pnl.TitleText, "ZCity_SB_Title", w / 2, SB_Unit(16), SB.textDim, TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
-		end
+	local column = vgui.Create("DPanel", body)
+	body.List = column
+	column.TitleText = ""
+	column.Paint = function(pnl, w, h)
+		-- title box, like the round stats labels
+		local titleH = SB_Unit(34)
+		draw.RoundedBox(3, 0, 0, w, titleH, SB.btn)
+		surface.SetDrawColor(SB.border.r, SB.border.g, SB.border.b, 45)
+		surface.DrawOutlinedRect(0, 0, w, titleH, 1)
+		draw.SimpleText(pnl.TitleText, "ZCity_SB_Small", w / 2, titleH / 2, SB.text, TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
 
-		local scroll = vgui.Create("DScrollPanel", column)
-		scroll:Dock(FILL)
-		scroll:DockMargin(0, SB_Unit(36), 0, SB_Unit(2))
-		scroll.Paint = function() end
-		SB_StyleScrollBar(scroll)
+		-- column labels as a section line
+		local cy = titleH + SB_Unit(22)
+		local pad = SB_Unit(6)
+		surface.SetFont("ZCity_SB_Tiny")
+		-- line the labels up with the values in the rows (row margin + scrollbar taken into account)
+		local rowL = SB_Unit(6)
+		local canvas = IsValid(pnl.Scroll) and pnl.Scroll:GetCanvas()
+		local rowR = (IsValid(canvas) and canvas:GetWide() or w) - SB_Unit(6)
+		local nameX = rowL + SB_Unit(10) + (SB_Unit(44) - SB_Unit(14)) + SB_Unit(12)
+		local roleX = rowR - SB_Unit(296)
+		local xpX = rowR - SB_Unit(176)
+		local pingX = rowR - SB_Unit(48)
 
-		column.Scroll = scroll
-		return column
+		draw.SimpleText("NAME", "ZCity_SB_Tiny", nameX, cy, SB.label, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
+		local tw = surface.GetTextSize("NAME")
+		local rlw = surface.GetTextSize("ROLE")
+		surface.SetDrawColor(255, 255, 255, 24)
+		surface.DrawLine(nameX + tw + SB_Unit(7), math.floor(cy), roleX - rlw - SB_Unit(7), math.floor(cy))
+		draw.SimpleText("ROLE", "ZCity_SB_Tiny", roleX, cy, SB.label, TEXT_ALIGN_RIGHT, TEXT_ALIGN_CENTER)
+		draw.SimpleText("XP", "ZCity_SB_Tiny", xpX, cy, SB.label, TEXT_ALIGN_RIGHT, TEXT_ALIGN_CENTER)
+		draw.SimpleText("PING", "ZCity_SB_Tiny", pingX, cy, SB.label, TEXT_ALIGN_RIGHT, TEXT_ALIGN_CENTER)
 	end
 
-	local function AddPlayerRow(scroll, ply, spectator)
-		local rowH = SB_Unit(42)
+	local scroll = vgui.Create("DScrollPanel", column)
+	scroll:Dock(FILL)
+	scroll:DockMargin(0, SB_Unit(68), 0, 0)
+	scroll.Paint = function() end
+	SB_StyleScrollBar(scroll)
+	column.Scroll = scroll
+
+	-- player options tab: slides out from the right edge of the list, next to the clicked row
+	local rowsByPly = {}
+	local drawerW = math.min(SB_Unit(250), math.floor(ScrW() * 0.18) - SB_Unit(10))
+	local drawerClip = vgui.Create("DPanel", body)
+	drawerClip:SetVisible(false)
+	drawerClip.Paint = function() end
+	drawerClip.Frac = 0
+	local drawerInner
+
+	local function BuildDrawer(ply)
+		if IsValid(drawerInner) then drawerInner:Remove() end
+		local sid = ply:SteamID()
+		if not hg.playerInfo[sid] or not istable(hg.playerInfo[sid]) then addToPlayerInfo(ply, false, 1) end
+
+		local inner = vgui.Create("DPanel", drawerClip)
+		drawerInner = inner
+		local pad = SB_Unit(8)
+		local headH = SB_Unit(58)
+		local bh = SB_Unit(34)
+		local gap = SB_Unit(6)
+
+		inner.Paint = function(pnl, w, h)
+			draw.RoundedBoxEx(3, 0, 0, w, h, Color(22, 22, 22, 235), false, true, false, true)
+			surface.SetDrawColor(SB.border.r, SB.border.g, SB.border.b, 60)
+			surface.DrawOutlinedRect(0, 0, w, h, 1)
+			surface.SetDrawColor(SB.accent.r, SB.accent.g, SB.accent.b, 210)
+			surface.DrawRect(0, 0, SB_Unit(3), h)
+			if not IsValid(ply) then return end
+			draw.SimpleText(ply:Name(), "ZCity_SB_Row", pad + SB_Unit(6), pad + SB_Unit(12), SB.white, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
+			local group = string.upper(ply:GetUserGroup() or "user")
+			local gx = pad + SB_Unit(6)
+			surface.SetFont("ZCity_SB_Tiny")
+			local gw = surface.GetTextSize(group)
+			draw.SimpleText(group, "ZCity_SB_Tiny", gx, pad + SB_Unit(34), SB_RoleColor(ply), TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
+			draw.SimpleText("  /  " .. (ply:IsBot() and "BOT" or sid), "ZCity_SB_Tiny", gx + gw, pad + SB_Unit(34), SB.textDim, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
+			surface.SetDrawColor(255, 255, 255, 24)
+			surface.DrawLine(pad, headH, w - pad, headH)
+		end
+
+		local items = {}
+		local function add(pnl) items[#items + 1] = pnl end
+
+		add(SB_MakeButton(inner, "STEAM PROFILE", nil, function()
+			if ply:IsBot() then chat.AddText(Color(255, 0, 0), "no, you can't") return end
+			gui.OpenURL("https://steamcommunity.com/profiles/" .. ply:SteamID64())
+		end))
+		add(SB_MakeButton(inner, "ACCOUNT", nil, function()
+			zb.Experience.AccountMenu(ply)
+		end))
+		add(SB_MakeButton(inner, "COPY STEAMID", nil, function()
+			SetClipboardText(sid)
+			chat.AddText(SB.textIdle, "Copied " .. ply:Name() .. "'s SteamID.")
+		end))
+
+		if ply ~= lp then
+			add(SB_MakeButton(inner, "MUTE", function() return IsValid(ply) and ply:IsMuted() end, function()
+				if not IsValid(ply) or hg.muteall or hg.mutespect then return end
+				ply:SetMuted(not ply:IsMuted())
+				if IsValid(ply.soundButton) then
+					ply.soundButton:SetImage(not ply:IsMuted() and "icon16/sound.png" or "icon16/sound_mute.png")
+				end
+				addToPlayerInfo(ply, ply:IsMuted(), hg.playerInfo[sid][2])
+			end, function() return (IsValid(ply) and ply:IsMuted()) and "UNMUTE" or "MUTE" end))
+
+			local vol = vgui.Create("DSlider", inner)
+			vol:SetLockY(0.5)
+			vol:SetTrapInside(true)
+			vol:SetSlideX(hg.playerInfo[sid][2] or 1)
+			vol.OnValueChanged = function(self, x)
+				if not IsValid(ply) then return end
+				hg.playerInfo[sid][2] = x
+				if not (hg.muteall or (hg.mutespect and not ply:Alive())) then
+					ply:SetVoiceVolumeScale(x)
+				end
+				addToPlayerInfo(ply, ply:IsMuted(), x)
+			end
+			function vol:Paint(w, h)
+				draw.RoundedBox(3, 0, 0, w, h, SB.btn)
+				draw.RoundedBox(3, 0, 0, math.max(SB_Unit(6), w * self:GetSlideX()), h, Color(120, 120, 120, 170))
+				surface.SetDrawColor(SB.border.r, SB.border.g, SB.border.b, self:IsHovered() and 145 or 45)
+				surface.DrawOutlinedRect(0, 0, w, h, 1)
+				draw.SimpleText("VOLUME  " .. math.Round(100 * self:GetSlideX()) .. "%", "ZCity_SB_Tiny", w / 2, h / 2, SB.text, TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
+			end
+			function vol.Knob.Paint() end
+			add(vol)
+		end
+
+		if lp:IsSuperAdmin() then
+			add(SB_MakeButton(inner, "SET AS TRAITOR", nil, function()
+				net.Start("HMCD_SetNextTraitorRole")
+					net.WriteEntity(ply)
+					net.WriteString("traitor")
+				net.SendToServer()
+			end))
+			add(SB_MakeButton(inner, "SET AS ASSISTANT", nil, function()
+				net.Start("HMCD_SetNextTraitorRole")
+					net.WriteEntity(ply)
+					net.WriteString("assistant")
+				net.SendToServer()
+			end))
+		end
+
+		local y = headH + pad
+		for _, pnl in ipairs(items) do
+			pnl:SetPos(pad + SB_Unit(4), y)
+			pnl:SetSize(drawerW - pad * 2 - SB_Unit(4), bh)
+			y = y + bh + gap
+		end
+		local totalH = y - gap + pad
+		inner:SetSize(drawerW, totalH)
+		drawerClip:SetSize(drawerW, totalH)
+	end
+
+	UpdateDrawer = function()
+		local row = IsValid(selectedPly) and rowsByPly[selectedPly]
+		local want = IsValid(row) and not switchingPage
+		if not want then selectedPly = nil end
+		drawerClip.Frac = LerpFT(0.25, drawerClip.Frac, want and 1 or 0)
+
+		if want then
+			local _, ry = row:LocalToScreen(0, 0)
+			local _, by = body:LocalToScreen(0, 0)
+			local ty = math.Clamp(ry - by, 0, math.max(0, body:GetTall() - drawerClip:GetTall()))
+			drawerClip.TargetY = ty
+			drawerClip.CurY = drawerClip.CurY and LerpFT(0.3, drawerClip.CurY, ty) or ty
+		elseif drawerClip.Frac < 0.01 then
+			drawerClip:SetVisible(false)
+			drawerClip.CurY = nil
+			if IsValid(drawerInner) then drawerInner:Remove() end
+			return
+		end
+
+		drawerClip:SetVisible(true)
+		drawerClip:SetPos(column:GetX() + column:GetWide() + SB_Unit(4), math.Round(drawerClip.CurY or 0))
+		if IsValid(drawerInner) then
+			drawerInner:SetPos(math.Round(Lerp(drawerClip.Frac, -drawerW, 0)), 0)
+			drawerInner:SetAlpha(255 * drawerClip.Frac)
+		end
+	end
+
+	local function SelectPlayer(ply)
+		if selectedPly == ply then
+			selectedPly = nil
+			return
+		end
+		selectedPly = ply
+		BuildDrawer(ply)
+	end
+
+	local function AddPlayerRow(ply, spectator)
+		local rowH = SB_Unit(44)
 		local avaSize = rowH - SB_Unit(14)
 
 		local row = vgui.Create("DButton", scroll)
 		row:Dock(TOP)
-		row:DockMargin(SB_Unit(6), SB_Unit(5), SB_Unit(6), SB_Unit(2))
+		row:DockMargin(SB_Unit(6), 0, SB_Unit(6), SB_Unit(4))
 		row:SetTall(rowH)
 		row:SetText("")
 		row.HoverLerp = 0
 
 		function row:Think()
-			self.HoverLerp = LerpFT(0.18, self.HoverLerp or 0, self:IsHovered() and 1 or 0)
+			local hovered = self:IsHovered()
+			if hovered and not self.WasHovered then surface.PlaySound(SB_SOUND_HOVER) end
+			self.WasHovered = hovered
+			self.HoverLerp = LerpFT(0.2, self.HoverLerp or 0, hovered and 1 or 0)
 		end
 
-		local nameX = SB_Unit(7) + avaSize + SB_Unit(10)
+		local nameX = SB_Unit(10) + avaSize + SB_Unit(12)
 
 		function row:Paint(w, h)
 			if not IsValid(ply) then return end
-
-			surface.SetMaterial(gradient)
-			surface.SetDrawColor(85, 85, 85, 120 + 40 * self.HoverLerp)
-			surface.DrawTexturedRect(0, 0, w, h)
-			surface.SetDrawColor(0, 0, 0, 145)
-			surface.DrawRect(0, 0, w, h)
-
-			if ply == lp then
-				surface.SetDrawColor(SB.accent.r, SB.accent.g, SB.accent.b, 210)
-				surface.DrawRect(0, 0, SB_Unit(2), h)
-			elseif spectator then
-				surface.SetDrawColor(120, 120, 130, 150)
-				surface.DrawRect(0, 0, SB_Unit(2), h)
-			end
-
-			surface.SetDrawColor(255, 255, 255, 30 + 55 * self.HoverLerp)
+			local selected = selectedPly == ply
+			local hl = math.max(self.HoverLerp or 0, selected and 1 or 0)
+			local hovered = self:IsHovered() or selected
+			draw.RoundedBox(3, 0, 0, w, h, hovered and SB.btnHover or SB.btn)
+			surface.SetDrawColor(SB.border.r, SB.border.g, SB.border.b, 30 + 100 * hl)
 			surface.DrawOutlinedRect(0, 0, w, h, 1)
 
-			local xp = ply.exp or 0
-			local band, medal = zb.Experience.GetAwards(ply)
-			draw.SimpleText(ply:Name(), "ZCity_SB_Row", nameX, h / 2, spectator and SB.textDim or SB.text, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
-			draw.SimpleText("XP  " .. xp, "ZCity_SB_Tiny", w - SB_Unit(160), h / 2, SB.textDim, TEXT_ALIGN_RIGHT, TEXT_ALIGN_CENTER)
-			if medal and medal.icon then
-				local iconSize = SB_Unit(24)
-				local iconX = w - SB_Unit(154)
-				local iconY = h / 2 - iconSize / 2
-				surface.SetDrawColor(0, 0, 0, 155)
-				surface.DrawRect(iconX + SB_Unit(5), iconY + SB_Unit(5), iconSize, iconSize)
-				if band and band.icon then
-					surface.SetMaterial(band.icon)
-					surface.SetDrawColor(255, 255, 255, 255)
-					surface.DrawTexturedRect(iconX, iconY, iconSize, iconSize)
-				end
-				surface.SetMaterial(medal.icon)
-				surface.DrawTexturedRect(iconX, iconY, iconSize, iconSize)
+			-- accent strip: you, on hover / selected, or a dim one for spectators
+			local strip = math.max(hl, ply == lp and 1 or 0)
+			if strip > 0.01 then
+				surface.SetDrawColor(SB.accent.r, SB.accent.g, SB.accent.b, 210 * strip)
+				surface.DrawRect(0, 0, SB_Unit(3), h)
+			elseif spectator then
+				surface.SetDrawColor(120, 120, 120, 120)
+				surface.DrawRect(0, 0, SB_Unit(3), h)
 			end
-			draw.SimpleText("PING  " .. ply:Ping(), "ZCity_SB_Tiny", w - SB_Unit(58), h / 2, SB.textDim, TEXT_ALIGN_RIGHT, TEXT_ALIGN_CENTER)
+
+			local nameCol = spectator and SB.textDim or (hovered and SB.white or SB.text)
+			draw.SimpleText(ply:Name(), "ZCity_SB_Row", nameX, h / 2, nameCol, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
+
+			-- band + medal, then xp
+			local band, medal = zb.Experience.GetAwards(ply)
+			local icon = SB_Unit(22)
+			local iconX = w - SB_Unit(176) - SB_Unit(90)
+			local iconY = h / 2 - icon / 2
+			if band and band.icon then
+				surface.SetMaterial(band.icon)
+				surface.SetDrawColor(255, 255, 255, 255)
+				surface.DrawTexturedRect(iconX, iconY, icon, icon)
+			end
+			if medal and medal.icon then
+				surface.SetMaterial(medal.icon)
+				surface.SetDrawColor(255, 255, 255, 255)
+				surface.DrawTexturedRect(iconX, iconY, icon, icon)
+			end
+			local group = string.upper(ply:GetUserGroup() or "user")
+			draw.SimpleText(group, "ZCity_SB_Small", w - SB_Unit(296), h / 2, SB_RoleColor(ply), TEXT_ALIGN_RIGHT, TEXT_ALIGN_CENTER)
+			draw.SimpleText(tostring(ply.exp or 0), "ZCity_SB_Small", w - SB_Unit(176), h / 2, SB.textIdle, TEXT_ALIGN_RIGHT, TEXT_ALIGN_CENTER)
+			draw.SimpleText(tostring(ply:Ping()), "ZCity_SB_Small", w - SB_Unit(48), h / 2, SB.textIdle, TEXT_ALIGN_RIGHT, TEXT_ALIGN_CENTER)
 		end
 
 		local avatar = vgui.Create("AvatarImage", row)
 		avatar:SetSize(avaSize, avaSize)
-		avatar:SetPos(SB_Unit(7), math.floor((rowH - avaSize) / 2))
+		avatar:SetPos(SB_Unit(10), math.floor((rowH - avaSize) / 2))
 		avatar:SetMouseInputEnabled(false)
 		avatar:SetPlayer(ply, 64)
 		avatar.PaintOver = function(self, w, h)
-			surface.SetDrawColor(255, 255, 255, 45)
+			surface.SetDrawColor(SB.border.r, SB.border.g, SB.border.b, 60)
 			surface.DrawOutlinedRect(0, 0, w, h, 1)
 		end
 
 		local snd = vgui.Create("DImageButton", row)
 		snd:Dock(RIGHT)
-		snd:DockMargin(SB_Unit(6), SB_Unit(9), SB_Unit(10), SB_Unit(9))
-		snd:SetWide(SB_Unit(16))
+		snd:DockMargin(SB_Unit(6), SB_Unit(13), SB_Unit(12), SB_Unit(13))
+		snd:SetWide(SB_Unit(18))
 		snd:SetImage(not ply:IsMuted() and "icon16/sound.png" or "icon16/sound_mute.png")
 		snd.DoClick = function(self)
+			surface.PlaySound(SB_SOUND_SELECT)
 			OpenPlayerSoundSettings(self, ply)
 		end
 		ply.soundButton = snd
 
 		function row:DoClick()
-			if ply:IsBot() then chat.AddText(Color(255, 0, 0), "no, you can't") return end
-			gui.OpenURL("https://steamcommunity.com/profiles/" .. ply:SteamID64())
+			surface.PlaySound(SB_SOUND_SELECT)
+			SelectPlayer(ply)
 		end
+		row.DoRightClick = row.DoClick
 
-		function row:DoRightClick()
-			local menu = DermaMenu()
-			menu:AddOption("Account", function()
-				zb.Experience.AccountMenu(ply)
-			end)
-			menu:AddOption("Copy SteamID", function()
-				SetClipboardText(ply:SteamID())
-			end)
-			if lp:IsSuperAdmin() then
-				menu:AddOption("Set as assistant", function()
-					net.Start("HMCD_SetNextTraitorRole")
-						net.WriteEntity(ply)
-						net.WriteString("assistant")
-					net.SendToServer()
-				end)
-				menu:AddOption("Set as traitor", function()
-					net.Start("HMCD_SetNextTraitorRole")
-						net.WriteEntity(ply)
-						net.WriteString("traitor")
-					net.SendToServer()
-				end)
-			end
-			menu:Open()
-		end
+		rowsByPly[ply] = row
 	end
 
-	local playersCol = MakeColumn()
-	body.List = playersCol
-
 	RefreshRows = function()
-		if not IsValid(playersCol) or not IsValid(playersCol.Scroll) then return end
-		playersCol.Scroll:Clear()
+		if not IsValid(column) or not IsValid(scroll) then return end
+		scroll:Clear()
+		table.Empty(rowsByPly)
 		local players = {}
 		local requestedXP = false
 
@@ -907,7 +1154,7 @@ function GM:ScoreboardShow()
 		end)
 
 		for _, ply in ipairs(players) do
-			AddPlayerRow(playersCol.Scroll, ply, showingSpectators)
+			AddPlayerRow(ply, showingSpectators)
 		end
 
 		if requestedXP then
@@ -916,28 +1163,22 @@ function GM:ScoreboardShow()
 			end)
 		end
 
-		playersCol.TitleText = (showingSpectators and "SPECTATORS" or "PLAYERS") .. "  —  " .. #players
+		column.TitleText = (showingSpectators and "SPECTATORS" or "PLAYERS") .. "  /  " .. #players
 	end
 	RefreshRows()
 
 	body.PerformLayout = function(pnl, w, h)
 		local cw = math.floor(w * 0.64)
-		playersCol:SetPos(math.floor((w - cw) / 2), 0)
-		playersCol:SetSize(cw, h)
+		local m = SB_Unit(18)
+		column:SetPos(math.floor((w - cw) / 2), m)
+		column:SetSize(cw, h - m * 2)
 	end
 
 	return true
 end
 
 function GM:ScoreboardHide()
-	if IsValid(scoreBoardMenu) then
-		local menu = scoreBoardMenu
-		menu.Closing = true
-		menu:AlphaTo(0, 0.2, 0, function()
-			if IsValid(menu) then menu:Remove() end
-		end)
-		scoreBoardMenu = nil
-	end
+	SB_Close()
 end
 local AdminShowVoiceChat = CreateClientConVar("zb_admin_show_voicechat","0",false,false,"Show voicechat panels for admins",0,1)
 hook.Add("PlayerStartVoice", "showVoicePanels", function(ply)

@@ -19,75 +19,6 @@ local S = {
 }
 BR.ClientState = S
 
---\\ round commence: the homicide round commence music, fading into the bystander reveal sound when
--- the role shows up. Shared with HL2 co-op (hg.LamentCommence).
-local Commence = {}
-hg.LamentCommence = Commence
-Commence.Music = "lament/lam_hmcdroundcommence.mp3"
-Commence.Fallback = "rem_newroundcommence.mp3"
-Commence.Layers = 4 -- copies on top of each other for extra volume, like homicide
-Commence.Start = 0.5
-Commence.Reveal = "lament/lam_victim.mp3" -- the bystander reveal sound
-
--- the "sound" entry for hg.RoundIntro.Sync: the bystander reveal, four copies like homicide
-function Commence.RevealSound()
-	local hit = {Commence.Reveal, volume = 1, start = 0, file = true}
-	return {hit, hit, hit, hit}
-end
-
-function Commence.Stop()
-	local group = Commence.group
-	Commence.group = nil
-	if not group then return end
-	group.stopped = true
-	for _, c in ipairs(group.chans) do if IsValid(c) then c:Stop() end end
-end
-
-function Commence.Play()
-	Commence.Stop()
-	local snd = Commence.Music
-	if not file.Exists("sound/" .. snd, "GAME") then snd = Commence.Fallback end
-	local lp = LocalPlayer()
-	if IsValid(lp) then
-		lp:SetDSP(0)
-		lp:ConCommand("soundfade 0 1")
-	end
-	local group = {chans = {}, vol = 1, started = CurTime()}
-	Commence.group = group
-	for _ = 1, Commence.Layers do
-		sound.PlayFile("sound/" .. snd, "noplay noblock", function(ch)
-			if not IsValid(ch) then return end
-			if group.stopped then ch:Stop() return end
-			ch:SetVolume(group.vol)
-			if Commence.Start > 0 then ch:SetTime(Commence.Start) end
-			ch:Play()
-			group.chans[#group.chans + 1] = ch
-		end)
-	end
-end
-
-function Commence.SetVolume(v)
-	local group = Commence.group
-	if not group then return end
-	group.vol = math.min(group.vol, v)
-	for _, c in ipairs(group.chans) do if IsValid(c) then c:SetVolume(group.vol) end end
-	if group.vol <= 0 then Commence.Stop() end
-end
-
--- the music fades out into the reveal sound
-hook.Add("LAMENT_RoleRevealed", "LAMENT_CommenceFade", function()
-	if Commence.group then Commence.group.revealAt = CurTime() end
-end)
-hook.Add("Think", "LAMENT_CommenceFade", function()
-	local group = Commence.group
-	if not group then return end
-	if group.revealAt then
-		Commence.SetVolume(1 - (CurTime() - group.revealAt) / 0.35)
-	elseif CurTime() - group.started > 20 then
-		Commence.Stop()
-	end
-end)
-
 local function U(n)
 	return math.floor(n * ScrH() / 1080 + 0.5)
 end
@@ -109,7 +40,7 @@ local C = {
 	faint = Color(255, 255, 255, 30),
 	red = Color(200, 30, 36),
 	gold = Color(235, 200, 70),
-	gas = Color(175, 205, 70),
+	gas = Color(230, 60, 55), -- the forcefield
 	black = Color(0, 0, 0, 220),
 	bg = Color(6, 6, 8, 246),
 }
@@ -133,13 +64,8 @@ local function PrettyMap(map)
 	return table.concat(parts, " ")
 end
 
+-- LAMENT: Danger Zone events don't show thought text anymore (their sounds still play)
 local function Notify(msg, col)
-	local lp = LocalPlayer()
-	if IsValid(lp) and lp.Notify then
-		lp:Notify(msg, nil, col)
-	else
-		chat.AddText(col or color_white, msg)
-	end
 end
 
 local function IsBR()
@@ -364,7 +290,7 @@ local function DrawZoneOnMap(g, mx, my, size)
 	if not x then return end
 	local scale = size / g.side
 	local sx, sy = WorldToMap(g, x, y, mx, my, size)
-	-- everything outside the circle is gas: tinted green
+	-- everything outside the forcefield: tinted red
 	local rr = math.max(r, 0) * scale
 	local outer = rr + size * 2
 	draw.NoTexture()
@@ -445,10 +371,10 @@ local function JumpKey()
 end
 
 local TIPS = {
-	"The plane flies along the dotted line. Jump out whenever you like.",
-	"Free fall is fast. The parachute opens with %s again, or by itself near the ground.",
+	"Click the map to pick where you spawn. You can change it until the timer runs out.",
+	"No pick? You start somewhere random.",
 	"Guns and medical supplies are everywhere. Supply drops bring better gear.",
-	"The gas closes in once you land. Hold your breath to get through it.",
+	"The forcefield closes in once the round starts. Step outside it and your head pops.",
 	"Hold M for the full map.",
 }
 
@@ -457,7 +383,7 @@ local function DrawPreflight()
 	if not info then return end
 	local grid, g = info.grid, MapView()
 	local w, h = ScrW(), ScrH()
-	local appear = math.Clamp((CurTime() - (S.introStart + (MODE.IntroDuration or 6))) / 0.5, 0, 1)
+	local appear = math.Clamp((CurTime() - S.introStart) / 0.4, 0, 1)
 	if appear <= 0 then return end
 	surface.SetAlphaMultiplier(appear)
 
@@ -480,8 +406,26 @@ local function DrawPreflight()
 			end
 		end
 	end
+	S.pickRect = {mx = mx, my = my, size = size, g = g}
 	render.SetScissorRect(mx, my, mx + size, my + size, true)
-	DrawRouteOnMap(g, mx, my, size)
+	-- everyone else's picks as small dots, yours as a gold marker, the cursor as a preview
+	local lp = LocalPlayer()
+	for ply, p in pairs(S.picks or {}) do
+		if not IsValid(ply) or ply == lp then continue end
+		local sx, sy = WorldToMap(g, p[1], p[2], mx, my, size)
+		Circle(sx, sy, U(4), Color(255, 255, 255, 170))
+	end
+	local cx, cy = gui.MousePos()
+	if cx >= mx and cx <= mx + size and cy >= my and cy <= my + size then
+		Circle(cx, cy, U(9), Color(255, 255, 255, 120), true)
+	end
+	local mine = S.picks and S.picks[lp]
+	if mine then
+		local sx, sy = WorldToMap(g, mine[1], mine[2], mx, my, size)
+		Circle(sx, sy, U(8), C.gold)
+		Circle(sx, sy, U(14), C.gold, true)
+		draw.SimpleText("YOU", "BR_Tiny", sx, sy - U(24), C.gold, TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
+	end
 	render.SetScissorRect(0, 0, 0, 0, false)
 	surface.SetDrawColor(255, 255, 255, 40)
 	surface.DrawOutlinedRect(mx, my, size, size, 1)
@@ -496,7 +440,7 @@ local function DrawPreflight()
 	y = y + U(56)
 
 	local left = math.max(S.dropAt - CurTime(), 0)
-	local total = math.max(S.dropAt - (S.introStart + (MODE.IntroDuration or 6)), 1)
+	local total = math.max(S.dropAt - S.introStart, 1)
 	local secs = math.ceil(left)
 	if secs ~= S.lastSecs then
 		if secs <= 3 and secs > 0 and S.lastSecs then surface.PlaySound("buttons/blip1.wav") end
@@ -507,19 +451,46 @@ local function DrawPreflight()
 	Ring(rcx, rcy, cr, U(5), 1, Color(255, 255, 255, 18))
 	Ring(rcx, rcy, cr, U(5), math.Clamp(left / total, 0, 1), secs <= 3 and C.red or C.white)
 	draw.SimpleText(tostring(secs), "BR_Big", rcx, rcy, secs <= 3 and C.red or C.white, TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
-	draw.SimpleText(left > 0 and "until take-off" or "boarding...", "BR_Small", rx + cr * 2 + U(16), rcy, C.dim, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
+	local picked = S.picks and S.picks[LocalPlayer()]
+	draw.SimpleText(left > 0 and "until you spawn" or "spawning...", "BR_Small", rx + cr * 2 + U(16), rcy - U(12), C.dim, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
+	draw.SimpleText(picked and "spot picked - click again to change it" or "click the map to pick a spot", "BR_Small", rx + cr * 2 + U(16), rcy + U(12), picked and C.gold or C.white, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
 	y = y + cr * 2 + U(40)
 
 	surface.SetDrawColor(255, 255, 255, 18)
 	surface.DrawRect(rx, y, U(420), 1)
 	y = y + U(18)
 	for _, tip in ipairs(TIPS) do
-		draw.SimpleText("·  " .. string.format(tip, JumpKey()), "BR_Small", rx, y, Color(200, 200, 204), TEXT_ALIGN_LEFT, TEXT_ALIGN_TOP)
+		draw.SimpleText("·  " .. tip, "BR_Small", rx, y, Color(200, 200, 204), TEXT_ALIGN_LEFT, TEXT_ALIGN_TOP)
 		y = y + U(26)
 	end
 
 	surface.SetAlphaMultiplier(1)
 end
+
+-- the cursor is on while you pick (not while the map vote or chat has it)
+local cursorOn = false
+local function SetPickCursor(on)
+	if on == cursorOn then return end
+	cursorOn = on
+	gui.EnableScreenClicker(on)
+end
+hook.Add("Think", "LAMENT_BR_PickCursor", function()
+	SetPickCursor(IsBR() and S.selecting and S.info ~= nil and not RTVOpen() and not chatOpen and not gui.IsGameUIVisible())
+end)
+
+hook.Add("GUIMousePressed", "LAMENT_BR_Pick", function(code)
+	if code ~= MOUSE_LEFT or not cursorOn then return end
+	local r = S.pickRect
+	if not r then return end
+	local cx, cy = gui.MousePos()
+	if cx < r.mx or cx > r.mx + r.size or cy < r.my or cy > r.my + r.size then return end
+	local x, y = MapToWorld(r.g, cx, cy, r.mx, r.my, r.size)
+	net.Start("br_pick")
+		net.WriteFloat(x)
+		net.WriteFloat(y)
+	net.SendToServer()
+	surface.PlaySound("buttons/lightswitch2.wav")
+end)
 
 --\\ net
 net.Receive("br_state", function()
@@ -547,13 +518,23 @@ net.Receive("br_state", function()
 
 	if S.selecting and not wasSelecting then
 		-- a fresh round
-		if S.introStart > CurTime() - 2 then Commence.Play() end
 		S.zone, S.placed, S.dropT = nil, nil, nil
+		S.picks = {}
 		S.supplies = {}
 		S.needRender = true -- every round, in case the texture got lost (alt-tab)
 	elseif hasInfo and not S.overviewReady then
 		S.needRender = true
 	end
+end)
+
+net.Receive("br_picks", function()
+	local picks = {}
+	for _ = 1, net.ReadUInt(8) do
+		local ply = net.ReadEntity()
+		local x, y = net.ReadFloat(), net.ReadFloat()
+		if IsValid(ply) then picks[ply] = {x, y} end
+	end
+	S.picks = picks
 end)
 
 net.Receive("br_plane", function()
@@ -638,14 +619,14 @@ local function ZoneAnnouncements()
 			Notify("The next zone is marked on your map. It starts closing in " .. FormatTime(nextT - CurTime()) .. ".", C.white)
 			surface.PlaySound("buttons/blip1.wav")
 		elseif phase > n and not first then
-			Notify("The gas is everywhere now.", C.gas)
+			Notify("The forcefield has closed completely.", C.gas)
 		end
 	end
 	if shrinking ~= S.lastZoneShrink then
 		local first = S.lastZoneShrink == nil
 		S.lastZoneShrink = shrinking
 		if shrinking and not first then
-			Notify(phase >= n and "The last of the safe zone is closing!" or "The gas is closing in!", C.gas)
+			Notify(phase >= n and "The last of the safe zone is closing!" or "The forcefield is closing in!", C.gas)
 			surface.PlaySound("ambient/alarms/warningbell1.wav")
 		end
 	end
@@ -661,37 +642,86 @@ local function UpdateSupplies()
 	S.supplies = list
 end
 
+-- each drop gets its own smoke color (picked from its entity index, so everyone sees the same one)
+local SMOKE_COLORS = {
+	{210, 55, 40},   -- red
+	{60, 200, 80},   -- green
+	{235, 200, 40},  -- yellow
+	{150, 70, 220},  -- purple
+	{240, 120, 30},  -- orange
+	{50, 150, 240},  -- blue
+}
+local SMOKE_TIME = 120 -- seconds the plume keeps going after landing
+
+local function SmokeColor(crate)
+	return SMOKE_COLORS[crate:EntIndex() % #SMOKE_COLORS + 1]
+end
+
 local function SupplySmoke()
+	local now = CurTime()
 	for _, crate in ipairs(S.supplies) do
 		if not IsValid(crate) then continue end
+		local falling = crate:GetNW2Bool("BR_SupplyFalling", false)
 		local landed = crate:GetNW2Float("BR_SupplyLanded", 0)
-		if landed <= 0 or CurTime() - landed > 120 then continue end
+		if not falling and (landed <= 0 or now - landed > SMOKE_TIME) then continue end
+
 		local idx = crate:EntIndex()
 		local e = emitters[idx]
 		if not e or not e.emitter then
 			e = {emitter = ParticleEmitter(crate:GetPos()), next = 0}
 			emitters[idx] = e
 		end
-		if CurTime() < e.next then continue end
-		e.next = CurTime() + 0.09
-		local p = e.emitter:Add("particle/particle_smokegrenade", crate:GetPos() + Vector(0, 0, 24))
-		if p then
-			p:SetVelocity(Vector(math.Rand(-18, 18), math.Rand(-18, 18), math.Rand(70, 120)))
-			p:SetDieTime(7)
-			p:SetStartAlpha(170)
-			p:SetEndAlpha(0)
-			p:SetStartSize(16)
-			p:SetEndSize(150)
-			p:SetColor(210, 55, 40)
-			p:SetRoll(math.Rand(0, 360))
-			p:SetRollDelta(math.Rand(-0.4, 0.4))
-			p:SetAirResistance(25)
-			p:SetGravity(Vector(0, 0, 18))
+		if now < e.next then continue end
+		local pos = crate:GetPos()
+		e.emitter:SetPos(pos)
+		local col = SmokeColor(crate)
+
+		if falling then
+			-- trail behind the crate on the way down
+			e.next = now + 0.05
+			local p = e.emitter:Add("particle/particle_smokegrenade", pos + VectorRand(-10, 10))
+			if p then
+				p:SetVelocity(VectorRand(-15, 15))
+				p:SetDieTime(4)
+				p:SetStartAlpha(200)
+				p:SetEndAlpha(0)
+				p:SetStartSize(24)
+				p:SetEndSize(110)
+				p:SetColor(col[1], col[2], col[3])
+				p:SetRoll(math.Rand(0, 360))
+				p:SetRollDelta(math.Rand(-0.5, 0.5))
+				p:SetAirResistance(40)
+			end
+		else
+			-- big column of smoke rising off the crate, thinning out over its last 20 seconds
+			e.next = now + 0.06
+			local fade = math.Clamp((SMOKE_TIME - (now - landed)) / 20, 0.2, 1)
+			for _ = 1, 2 do
+				local p = e.emitter:Add("particle/particle_smokegrenade", pos + Vector(math.Rand(-12, 12), math.Rand(-12, 12), 24))
+				if p then
+					p:SetVelocity(Vector(math.Rand(-25, 25), math.Rand(-25, 25), math.Rand(110, 180)))
+					p:SetDieTime(math.Rand(9, 12))
+					p:SetStartAlpha(220 * fade)
+					p:SetEndAlpha(0)
+					p:SetStartSize(20)
+					p:SetEndSize(math.Rand(180, 240))
+					p:SetColor(col[1], col[2], col[3])
+					p:SetRoll(math.Rand(0, 360))
+					p:SetRollDelta(math.Rand(-0.4, 0.4))
+					p:SetAirResistance(20)
+					p:SetGravity(Vector(math.Rand(-6, 6), math.Rand(-6, 6), 22))
+				end
+			end
 		end
 	end
 	for idx, e in pairs(emitters) do
 		local crate = Entity(idx)
-		if not IsValid(crate) or not crate:GetNW2Bool("BR_Supply", false) or CurTime() - crate:GetNW2Float("BR_SupplyLanded", 0) > 120 then
+		local done = not IsValid(crate) or not crate:GetNW2Bool("BR_Supply", false)
+		if not done and not crate:GetNW2Bool("BR_SupplyFalling", false) then
+			local landed = crate:GetNW2Float("BR_SupplyLanded", 0)
+			done = landed <= 0 or now - landed > SMOKE_TIME
+		end
+		if done then
 			if e.emitter then e.emitter:Finish() end
 			emitters[idx] = nil
 		end
@@ -766,60 +796,59 @@ hook.Add("Think", "LAMENT_BR_ClientThink", function()
 	if S.zone and lp:Alive() and zb.ROUND_STATE == 1 then
 		inGas = BR.InGas(S.zone, CurTime(), Character(lp):GetPos())
 	end
+	if inGas and not S.inGas then S.outsideSince = CurTime() end
 	S.inGas = inGas
-	S.gasBlend = math.Approach(S.gasBlend, inGas and 1 or 0, FrameTime() * (inGas and 0.7 or 1.2))
+	S.gasBlend = math.Approach(S.gasBlend, inGas and 1 or 0, FrameTime() * 6)
 
-	if S.gasBlend > 0.01 then
-		if not gasSound then
-			gasSound = CreateSound(lp, "ambient/gas/cannister_loop.wav")
-			if gasSound then gasSound:PlayEx(0, 85) end
+	-- the forcefield hum, loudest within 200 units of the edge (same as deathmatch)
+	local vol = 0
+	if S.zone and zb.ROUND_STATE == 1 then
+		local x, y, r = BR.ZoneAt(S.zone, CurTime())
+		if x then
+			local p = EyePos()
+			local d = math.sqrt((p.x - x) ^ 2 + (p.y - y) ^ 2)
+			vol = math.Clamp((d - r) + 200, 0, 200) / 200
 		end
-		if gasSound then gasSound:ChangeVolume(S.gasBlend * 0.45, 0) end
+	end
+	if vol > 0.01 then
+		if not gasSound then
+			gasSound = CreateSound(lp, "ambient/energy/force_field_loop1.wav")
+			if gasSound then gasSound:PlayEx(0, 100) end
+		end
+		if gasSound then gasSound:ChangeVolume(vol, 0) end
 	else
 		StopGasSound()
 	end
 end)
 
---\\ gas looks: a haze in the world and a sick tint on the screen
-function MODE:SetupWorldFog()
-	if renderingOverview then return end
-	local b = S.gasBlend
-	if b < 0.01 then return end
-	render.FogMode(MATERIAL_FOG_LINEAR)
-	render.FogStart(0)
-	render.FogEnd(Lerp(b, 16000, 420))
-	render.FogMaxDensity(0.94 * b)
-	render.FogColor(150, 170, 60)
-	return true
-end
-
-function MODE:SetupSkyboxFog(scale)
-	if renderingOverview then return end
-	local b = S.gasBlend
-	if b < 0.01 then return end
-	render.FogMode(MATERIAL_FOG_LINEAR)
-	render.FogStart(0)
-	render.FogEnd(Lerp(b, 16000, 420) * (scale or 1))
-	render.FogMaxDensity(0.94 * b)
-	render.FogColor(150, 170, 60)
-	return true
-end
-
-function MODE:RenderScreenspaceEffects()
-	local b = S.gasBlend
-	if b < 0.01 then return end
-	DrawColorModify({
-		["$pp_colour_addr"] = 0.05 * b,
-		["$pp_colour_addg"] = 0.08 * b,
-		["$pp_colour_addb"] = 0,
-		["$pp_colour_brightness"] = -0.04 * b,
-		["$pp_colour_contrast"] = 1 - 0.12 * b,
-		["$pp_colour_colour"] = 1 - 0.4 * b,
-		["$pp_colour_mulr"] = 0,
-		["$pp_colour_mulg"] = 0,
-		["$pp_colour_mulb"] = 0,
-	})
-end
+-- someone outside the forcefield: the deathmatch head-pop sound on them until it happens
+local bursts = {}
+net.Receive("br_field_burst", function()
+	local ply = net.ReadEntity()
+	local start = net.ReadBool()
+	if not IsValid(ply) then return end
+	local old = bursts[ply]
+	if old and old.station then old.station:Stop() end
+	bursts[ply] = start and {endTime = CurTime() + 1.65} or nil
+end)
+hook.Add("Think", "LAMENT_BR_FieldBurst", function()
+	for ply, burst in pairs(bursts) do
+		if not IsValid(ply) or CurTime() >= burst.endTime then
+			if burst.station then burst.station:Stop() end
+			bursts[ply] = nil
+			continue
+		end
+		local target = IsValid(ply.FakeRagdoll) and ply.FakeRagdoll or IsValid(ply:GetNWEntity("RagdollDeath")) and ply:GetNWEntity("RagdollDeath") or ply
+		if burst.target ~= target then
+			if burst.station then burst.station:Stop() end
+			burst.target, burst.station = target, nil
+			if IsValid(target) then
+				burst.station = CreateSound(target, "rem_intracranialied.mp3")
+				burst.station:PlayEx(1, 100)
+			end
+		end
+	end
+end)
 
 --\\ world: the gas wall, parachutes
 local CANOPY_SEG, CANOPY_RINGS = 14, 4
@@ -849,7 +878,7 @@ end
 
 local CANOPY_RED, CANOPY_WHITE = Color(185, 55, 40), Color(228, 222, 206)
 local CANOPY_OLIVE, CANOPY_SAND = Color(70, 95, 55), Color(196, 182, 130)
-local GAS_WALL = Color(165, 190, 60, 70)
+local FIELD_MAT = Material("hmcd_dmzone") -- the deathmatch forcefield
 local PLANE_BODY, PLANE_WING, PLANE_NOSE = Color(118, 124, 112), Color(92, 98, 88), Color(52, 56, 52)
 
 --\\ models: the Blackhawk and the parachutes are drawn by hand each frame (nothing to clean up on the server)
@@ -941,7 +970,7 @@ function MODE:PostDrawTranslucentRenderables(bDepth, bSkybox, isDraw3DSkybox)
 	if bSkybox or isDraw3DSkybox or renderingOverview then return end
 	render.SetColorMaterial()
 
-	-- gas wall
+	-- the forcefield: a wall around the circle with the deathmatch forcefield material and tint
 	local zone = S.zone
 	if zone and zb.ROUND_STATE == 1 then
 		local x, y, r = BR.ZoneAt(zone, CurTime())
@@ -949,20 +978,39 @@ function MODE:PostDrawTranslucentRenderables(bDepth, bSkybox, isDraw3DSkybox)
 			local eye = EyePos()
 			local z1, z2 = eye.z - 1500, eye.z + 3500
 			local heights = RingHeights(x, y, r)
-			local pulse = 0.8 + math.sin(CurTime() * 2.2) * 0.2
-			local wall = Color(GAS_WALL.r, GAS_WALL.g, GAS_WALL.b, GAS_WALL.a * pulse)
-			-- the whole circle, every frame (no distance cut-off)
+			local circ = 2 * math.pi * r
+			local tile = 512
+			local vTop = (z2 - z1) / tile
+			render.SetMaterial(FIELD_MAT)
+			render.SetColorModulation(1, 0.15, 0.15)
+			render.SetBlend(0.45)
+			mesh.Begin(MATERIAL_QUADS, RING_SEGS * 2)
 			for i = 0, RING_SEGS - 1 do
 				local j = (i + 1) % RING_SEGS
 				local a1, a2 = i / RING_SEGS * math.pi * 2, (i + 1) / RING_SEGS * math.pi * 2
 				local x1, y1 = x + math.cos(a1) * r, y + math.sin(a1) * r
 				local x2, y2 = x + math.cos(a2) * r, y + math.sin(a2) * r
 				local lo1, lo2 = math.min(z1, heights[i] - 200), math.min(z1, heights[j] - 200)
-				local b1, b2 = Vector(x1, y1, lo1), Vector(x2, y2, lo2)
-				local t1, t2 = Vector(x1, y1, z2), Vector(x2, y2, z2)
-				render.DrawQuad(b1, b2, t2, t1, wall)
-				render.DrawQuad(t1, t2, b2, b1, wall)
+				local u1, u2 = i / RING_SEGS * circ / tile, (i + 1) / RING_SEGS * circ / tile
+				local quad = {
+					{Vector(x1, y1, lo1), u1, 0}, {Vector(x2, y2, lo2), u2, 0},
+					{Vector(x2, y2, z2), u2, vTop}, {Vector(x1, y1, z2), u1, vTop},
+				}
+				-- both sides, so it shows from inside and outside
+				for _, order in ipairs({{1, 2, 3, 4}, {4, 3, 2, 1}}) do
+					for _, k in ipairs(order) do
+						local v = quad[k]
+						mesh.Position(v[1])
+						mesh.TexCoord(0, v[2], v[3])
+						mesh.Color(255, 255, 255, 255)
+						mesh.AdvanceVertex()
+					end
+				end
 			end
+			mesh.End()
+			render.SetBlend(1)
+			render.SetColorModulation(1, 1, 1)
+			render.SetColorMaterial()
 		end
 	end
 
@@ -1001,27 +1049,6 @@ function MODE:PostDrawTranslucentRenderables(bDepth, bSkybox, isDraw3DSkybox)
 end
 
 --\\ HUD
-local function DrawIntro()
-	if not (hg.RoundIntro and hg.RoundIntro.Sync) then return end
-	hg.RoundIntro.Sync({
-		key = S.introStart,
-		startTime = S.introStart,
-		duration = MODE.IntroDuration or 6,
-		mode = "DANGER ZONE",
-		submode = PrettyMap(game.GetMap()) .. "  ·  Round " .. S.round .. " of " .. S.roundLimit,
-		role = "a Survivor",
-		roleColor = C.gold,
-		extra = {
-			{text = "Pick where you land", color = Color(200, 200, 200)},
-			{text = "Guns and meds everywhere, better gear in the supply drops", color = Color(200, 200, 200)},
-		},
-		objective = "Outlast the gas. Be the last one standing.",
-		pose = "armed",
-		roleKind = "victim",
-		sound = Commence.RevealSound(),
-	})
-end
-
 local function DrawMinimap()
 	local info = S.info
 	if not info then return 0 end
@@ -1066,10 +1093,10 @@ local function DrawStatus(top, x, size)
 	local n = #zone.times
 	local label, col, frac
 	if phase > n or not nextT then
-		label, col, frac = "THE GAS IS EVERYWHERE", C.gas, 1
+		label, col, frac = "THE FORCEFIELD HAS CLOSED", C.gas, 1
 	elseif shrinking then
 		local tm = zone.times[phase]
-		label, col = "GAS MOVING IN  " .. FormatTime(nextT - now), C.gas
+		label, col = "FORCEFIELD MOVING IN  " .. FormatTime(nextT - now), C.gas
 		frac = math.Clamp((now - tm[1]) / math.max(tm[2] - tm[1], 1), 0, 1)
 	else
 		local start = phase == 1 and (S.dropT or (zone.times[1][1] - 120)) or zone.times[phase - 1][2]
@@ -1094,31 +1121,10 @@ local function DrawGasNearby()
 	local toEdge = r - math.sqrt((pos.x - x) ^ 2 + (pos.y - y) ^ 2)
 	if toEdge > 700 then return end
 	local a = 255 * math.Clamp(1 - toEdge / 700, 0.35, 1)
-	Shadow("GAS " .. math.max(math.Round(toEdge * 0.01905), 0) .. "m AWAY", "BR_Small", ScrW() / 2, ScrH() * 0.14, Color(C.gas.r, C.gas.g, C.gas.b, a), TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
-end
-
--- a green haze creeping in from the screen edges while you're in the gas
-local function DrawGasEdges()
-	local b = S.gasBlend
-	if b < 0.02 then return end
-	local w, h = ScrW(), ScrH()
-	local band = math.floor(h * 0.22)
-	local steps = 12
-	for i = 0, steps - 1 do
-		local f = 1 - i / steps
-		local alpha = 150 * b * f * f
-		local t = math.floor(band / steps)
-		surface.SetDrawColor(C.gas.r * 0.6, C.gas.g * 0.6, C.gas.b * 0.3, alpha)
-		surface.DrawRect(0, i * t, w, t)
-		surface.DrawRect(0, h - (i + 1) * t, w, t)
-		surface.DrawRect(i * t, 0, t, h)
-		surface.DrawRect(w - (i + 1) * t, 0, t, h)
-	end
+	Shadow("FORCEFIELD " .. math.max(math.Round(toEdge * 0.01905), 0) .. "m AWAY", "BR_Small", ScrW() / 2, ScrH() * 0.14, Color(C.gas.r, C.gas.g, C.gas.b, a), TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
 end
 
 local function DrawGasWarning()
-	DrawGasNearby()
-	DrawGasEdges()
 	local b = S.gasBlend
 	if b < 0.05 or not S.zone then return end
 	local lp = LocalPlayer()
@@ -1128,18 +1134,11 @@ local function DrawGasWarning()
 
 	local a = 255 * b
 	local pulse = 0.75 + math.sin(CurTime() * 5) * 0.25
-	Shadow("YOU'RE IN THE GAS", "BR_Big", ScrW() / 2, ScrH() * 0.2, Color(C.gas.r, C.gas.g, C.gas.b, a * pulse), TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
-	Shadow("hold your breath and get inside the circle", "BR_Small", ScrW() / 2, ScrH() * 0.2 + U(34), Color(220, 220, 220, a), TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
-
-	-- pointer to the middle of the safe zone
-	local eye = EyePos()
-	local dist = math.sqrt((x - eye.x) ^ 2 + (y - eye.y) ^ 2)
-	local rel = math.rad(math.deg(math.atan2(y - eye.y, x - eye.x)) - EyeAngles().y)
-	local cx, cy, r = ScrW() / 2, ScrH() * 0.58, U(90)
-	local dx, dy = -math.sin(rel), -math.cos(rel)
-	Arrow(cx + dx * r, cy + dy * r, dx, dy, U(14), Color(C.gas.r, C.gas.g, C.gas.b, a))
-	local _, _, zr = BR.ZoneAt(S.zone, CurTime())
-	Shadow("SAFE ZONE " .. math.max(math.Round((dist - (zr or 0)) * 0.01905), 0) .. "m", "BR_Tiny", cx + dx * (r + U(28)), cy + dy * (r + U(28)), Color(235, 235, 235, a), TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
+	Shadow("OUTSIDE THE FORCEFIELD", "BR_Big", ScrW() / 2, ScrH() * 0.2, Color(C.gas.r, C.gas.g, C.gas.b, a * pulse), TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
+	if S.inGas and S.outsideSince then
+		local left = math.max(5 - (CurTime() - S.outsideSince), 0)
+		Shadow(string.format("get back inside: %.1fs", left), "BR_Small", ScrW() / 2, ScrH() * 0.2 + U(34), Color(235, 235, 235, a), TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
+	end
 end
 
 local function DrawParachuteHint()
@@ -1202,7 +1201,7 @@ local function DrawPlaced()
 	if p.killer ~= "" then
 		sub = sub .. "   ·   killed by " .. p.killer
 	elseif p.gas then
-		sub = sub .. "   ·   the gas got you"
+		sub = sub .. "   ·   the forcefield got you"
 	end
 	Shadow(sub, "BR_Small", ScrW() / 2, y + U(52), Color(220, 220, 220, a), TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
 end
@@ -1239,12 +1238,11 @@ local function DrawBigMap()
 
 	surface.SetDrawColor(255, 255, 255, 45)
 	surface.DrawOutlinedRect(mx, my, size, size, 1)
-	Shadow("red: the gas edge now   ·   white: the next safe zone   ·   yellow: supply drops", "BR_Tiny", ScrW() / 2, my + size + U(18), C.dim, TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
+	Shadow("red: the forcefield now   ·   white: the next safe zone   ·   yellow: supply drops", "BR_Tiny", ScrW() / 2, my + size + U(18), C.dim, TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
 end
 
 function MODE:HUDPaint()
 	if S.selecting then
-		if S.introStart > 0 and CurTime() < S.introStart + (MODE.IntroDuration or 6) + 1 then DrawIntro() end
 		if not RTVOpen() then DrawPreflight() end
 		return
 	end
@@ -1252,7 +1250,6 @@ function MODE:HUDPaint()
 
 	local top, x, size = DrawMinimap()
 	DrawStatus(top, x, size)
-	DrawSupplyMarkers()
 	DrawParachuteHint()
 	DrawGasWarning()
 	DrawPlaced()

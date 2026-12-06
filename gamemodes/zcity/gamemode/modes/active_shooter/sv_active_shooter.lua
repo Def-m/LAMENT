@@ -327,7 +327,7 @@ function MODE:EquipSWAT(ply, index)
 	ply:Give("weapon_tourniquet")
 	ply:Give("weapon_painkillers_tpik")
 
-	if hg.AddArmor then hg.AddArmor(ply, {"helmet6", "vest8"}) end
+	if hg.AddArmor then hg.AddArmor(ply, {"helmet_swat", "vest_swat"}) end
 
 	local inv = ply:GetNetVar("Inventory") or {}
 	inv["Weapons"] = inv["Weapons"] or {}

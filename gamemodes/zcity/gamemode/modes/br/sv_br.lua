@@ -8,17 +8,16 @@ util.AddNetworkString("br_drop")
 util.AddNetworkString("br_placed")
 util.AddNetworkString("br_supply")
 util.AddNetworkString("br_notify")
+util.AddNetworkString("br_pick")
+util.AddNetworkString("br_picks")
+util.AddNetworkString("br_field_burst")
 
-local cv_pretime = CreateConVar("lament_br_pretime", "12", FCVAR_ARCHIVE, "Danger Zone: seconds between the round intro starting and the plane taking off", 8, 90)
+local cv_pretime = CreateConVar("lament_br_pretime", "20", FCVAR_ARCHIVE, "Danger Zone: seconds players get to pick where they spawn", 8, 90)
 local cv_zone = CreateConVar("lament_br_zonespeed", "1", FCVAR_ARCHIVE, "Danger Zone: zone timing multiplier (lower = shorter rounds)", 0.25, 4)
 local cv_loot = CreateConVar("lament_br_loot", "1", FCVAR_ARCHIVE, "Danger Zone: how much loot gets placed around the map", 0.25, 4)
 local cv_supply = CreateConVar("lament_br_supplydrops", "1", FCVAR_ARCHIVE, "Danger Zone: supply drops during the match", 0, 1)
 local cv_crates = CreateConVar("lament_br_crates", "70", FCVAR_ARCHIVE, "Danger Zone: percent of loot spots that are a crate (weapons, armor, medical, ammo inside) instead of a single item on the floor", 0, 100)
 
--- players without the Blackhawk get it when they join (the plane falls back to a plain shape without it)
-resource.AddWorkshop(BR.HeliWorkshop)
-util.PrecacheModel(BR.ChuteModel)
-util.PrecacheModel(BR.HeliModel)
 
 --\\ the plane: the real iw9_veh_blima (Glide // Blackhawk) flown along the route. Nobody can get in,
 -- hurt it or bump into it; the riders are carried inside by the parachute code. Without Glide or the
@@ -1078,23 +1077,72 @@ local function GasPlayer(ply, rate, dt)
 	org.CO = math.min((org.CO or 0) + (1 + rate) * dt, 30)
 end
 
+--\\ the forcefield (the same one as deathmatch): stay outside it for 5 seconds and your head pops.
+-- The deathmatch head-pop sound starts 1.65 seconds before; getting back inside in time cancels it.
+local BURST_TIME = 1.65
+BR.FieldGrace = 5
+
+local function BurstTarget(ply)
+	if not IsValid(ply) then return end
+	return IsValid(ply.FakeRagdoll) and ply.FakeRagdoll or IsValid(ply:GetNWEntity("RagdollDeath")) and ply:GetNWEntity("RagdollDeath") or ply
+end
+
+local function ClearBurst(ply)
+	if not IsValid(ply) then return end
+	if ply.BRFieldBurst then
+		-- tell clients to stop the sound
+		net.Start("br_field_burst")
+			net.WriteEntity(ply)
+			net.WriteBool(false)
+		net.Broadcast()
+	end
+	ply.BRFieldBurst = nil
+	ply.BROutsideSince = nil
+	timer.Remove("BR_FieldBurst_" .. ply:EntIndex())
+end
+BR.ClearBurst = ClearBurst
+
+local function StartBurst(ply)
+	if not IsValid(ply) or ply.BRFieldBurst then return end
+	if not IsValid(BurstTarget(ply)) then return end
+	ply.BRFieldBurst = CurTime() + BURST_TIME
+	net.Start("br_field_burst")
+		net.WriteEntity(ply)
+		net.WriteBool(true)
+	net.Broadcast()
+	local delay = BURST_TIME
+	if ply.BROutsideSince then delay = math.max(ply.BROutsideSince + BR.FieldGrace - CurTime(), 0.1) end
+	ply.BRFieldBurst = CurTime() + delay
+	timer.Create("BR_FieldBurst_" .. ply:EntIndex(), delay, 1, function()
+		if not IsValid(ply) then return end
+		local target = BurstTarget(ply)
+		ClearBurst(ply)
+		if not IsValid(target) or not IsBRRound() or not MODE.Live then return end
+		ply.BRInGasAt = CurTime()
+		if hg.ExplodeHead then hg.ExplodeHead(target) elseif ply:Alive() then ply:Kill() end
+	end)
+end
+
 local function GasThink()
 	if not IsBRRound() or not MODE.Live or zb.ROUND_STATE ~= 1 or not MODE.Zone then return end
 	local now = CurTime()
 	local x, y, r, phase = BR.ZoneAt(MODE.Zone, now)
 	if not x then return end
 
-	local def = BR.Phases[math.min(phase, #BR.Phases)]
-	local rate = def and def.gas or 3.5
-	if phase > #BR.Phases then rate = rate * 1.5 end
-
-	local r2 = r * r
-	for _, ply in player.Iterator() do
-		if not ply:Alive() or ply:Team() == TEAM_SPECTATOR then continue end
-		local pos = Character(ply):GetPos()
-		if (pos.x - x) ^ 2 + (pos.y - y) ^ 2 > r2 then
-			ply.BRInGasAt = now
-			GasPlayer(ply, rate, 0.5)
+	-- a short grace at the start, so nobody dies to a spawn right on the edge
+	if now - (MODE.LiveSince or now) > 8 then
+		local r2 = r * r
+		for _, ply in player.Iterator() do
+			if not ply:Alive() or ply:Team() == TEAM_SPECTATOR then continue end
+			local ent = BurstTarget(ply)
+			if not IsValid(ent) then continue end
+			local pos = ent:GetPos()
+			if (pos.x - x) ^ 2 + (pos.y - y) ^ 2 > r2 then
+				ply.BROutsideSince = ply.BROutsideSince or now
+				if now - ply.BROutsideSince >= BR.FieldGrace - BURST_TIME then StartBurst(ply) end
+			elseif ply.BROutsideSince then
+				ClearBurst(ply) -- made it back inside
+			end
 		end
 	end
 
@@ -1237,6 +1285,81 @@ local function BoardPlane(ply, plane)
 	if ply:IsBot() then ply.BRBotJumpAt = plane.t0 + plane.dur * math.Rand(0.2, 0.85) end
 end
 
+--\\ picking where you spawn: click the map during the countdown, you start on the ground there
+local PICK_RANGE = 1600 -- a click this far from any spot doesn't count
+local SPAWN_SPACING = 350 -- nobody starts closer than this to someone else
+
+local function NearestSpot(info, x, y, avoid, maxDist)
+	local best, bestD
+	for _, spot in ipairs(info.spots) do
+		local p = spot.pos
+		local d = (p.x - x) ^ 2 + (p.y - y) ^ 2
+		if maxDist and d > maxDist * maxDist then continue end
+		if bestD and d >= bestD then continue end
+		local free = true
+		for _, u in ipairs(avoid or {}) do
+			if p:DistToSqr(u) < SPAWN_SPACING * SPAWN_SPACING then free = false break end
+		end
+		if free then best, bestD = spot, d end
+	end
+	return best
+end
+
+function BR.SendPicks(target)
+	net.Start("br_picks")
+	local list = {}
+	for _, ply in ipairs(Participants()) do
+		if ply.BRPick then list[#list + 1] = ply end
+	end
+	net.WriteUInt(#list, 8)
+	for _, ply in ipairs(list) do
+		net.WriteEntity(ply)
+		net.WriteFloat(ply.BRPick.x)
+		net.WriteFloat(ply.BRPick.y)
+	end
+	if IsValid(target) then net.Send(target) else net.Broadcast() end
+end
+
+net.Receive("br_pick", function(_, ply)
+	if not IsBRRound() or not MODE.Selecting or not MODE.Info then return end
+	if (ply.BRPickCD or 0) > CurTime() then return end
+	ply.BRPickCD = CurTime() + 0.15
+	local x, y = net.ReadFloat(), net.ReadFloat()
+	if x ~= x or y ~= y then return end
+	local spot = NearestSpot(MODE.Info, x, y, nil, PICK_RANGE)
+	if not spot then return end
+	ply.BRPick = spot.pos
+	ply.BRPickedAt = CurTime()
+	BR.SendPicks()
+end)
+
+function BR.SpawnAtPick(ply, info, used)
+	local want = ply.BRPick
+	if not want or ply:IsBot() then
+		local spot = info.spots[math.random(#info.spots)]
+		want = spot and spot.pos
+	end
+	local spot = want and (NearestSpot(info, want.x, want.y, used) or NearestSpot(info, want.x, want.y))
+	ply.BRPick, ply.BRPickedAt = nil, nil
+
+	ply:SetTeam(0)
+	ply:Spawn()
+	if not ply:Alive() then return end
+	ply:SetTeam(0)
+	ply:SetPlayerClass()
+	Equip(ply)
+	zb.GiveRole(ply, "Survivor", COLORS.gold)
+	ply:SetNW2Int("BR_Kills", 0)
+	ply.BRInGasAt = nil
+	ply.hg_no_fake_until = CurTime() + 2
+	if spot then
+		used[#used + 1] = spot.pos
+		ply:SetPos(spot.pos + Vector(0, 0, 4))
+	end
+	ply:SetLocalVelocity(vector_origin)
+	ply:SetEyeAngles(Angle(0, math.random(0, 359), 0))
+end
+
 --\\ round flow
 local function CountStanding()
 	local n = 0
@@ -1251,6 +1374,9 @@ local function ClearTimers()
 		timer.Remove(name)
 	end
 	BR.RemoveHeli()
+	for _, ply in player.Iterator() do
+		if BR.ClearBurst then BR.ClearBurst(ply) end
+	end
 end
 
 function MODE:CanLaunch()
@@ -1297,28 +1423,24 @@ function MODE:Intermission()
 	self.Prepared = true
 	self.Selecting = true
 	self.IntroStart = CurTime()
-	self.DropAt = CurTime() + math.max(cv_pretime:GetInt(), (self.IntroDuration or 6) + 2)
+	self.DropAt = CurTime() + cv_pretime:GetInt()
 	self.RoundNumber = (zb.Roundscount or 0) + 1
 	self.RoundLimit = self.RTVRoundLimit
 
-	-- the round (the flight) starts when the countdown is over
+	-- the round starts when the countdown is over; until then everyone picks a spot on the map
 	zb.START_TIME = self.DropAt
 	hg.UpdateRoundTime(self.ROUND_TIME, CurTime(), self.DropAt)
 
 	for _, ply in ipairs(players) do
 		ply:SetNW2Int("BR_Kills", 0)
+		ply.BRPick = nil
 		if ply:Alive() then ply:KillSilent() end
 	end
 	SetGlobalInt("BR_Alive", #players)
 	SetGlobalEntity("BR_Winner", NULL)
 
-	-- the route is shown on the map before take-off
-	self.Plane = PlanPlane(info)
-	self.Plane.t0 = self.DropAt
-	BR.Plane = self.Plane
-
 	SendState()
-	SendPlane()
+	BR.SendPicks()
 
 	-- loot goes down while everyone waits
 	timer.Simple(1, function()
@@ -1326,7 +1448,7 @@ function MODE:Intermission()
 	end)
 
 	-- the round end screen leaves a long fade to black; clear it once the intro is done
-	timer.Create("BR_ClearFade", math.max((self.IntroDuration or 6) - 0.5, 0.1), 1, function()
+	timer.Create("BR_ClearFade", 0.5, 1, function()
 		for _, ply in player.Iterator() do
 			ply:ScreenFade(bit.bor(SCREENFADE.PURGE, SCREENFADE.IN), color_black, 0.5, 0)
 		end
@@ -1349,15 +1471,13 @@ function MODE:RoundStart()
 	self.LiveSince = CurTime()
 	hg.UpdateRoundTime(self.ROUND_TIME, CurTime(), CurTime())
 
-	local plane = self.Plane or PlanPlane(self.Info)
-	plane.t0 = CurTime() + 0.5
-	self.Plane = plane
-	BR.Plane = plane
-	SendPlane()
-	BR.SpawnHeli(plane)
-	for _, ply in ipairs(Participants()) do
-		local ok, err = pcall(BoardPlane, ply, plane)
-		if not ok then ErrorNoHalt("[LAMENT Danger Zone] couldn't put " .. tostring(ply) .. " on the plane: " .. tostring(err) .. "\n") end
+	-- everyone spawns where they picked (or somewhere random), not on top of each other
+	local used = {}
+	local players = Participants()
+	table.sort(players, function(a, b) return (a.BRPickedAt or math.huge) < (b.BRPickedAt or math.huge) end)
+	for _, ply in ipairs(players) do
+		local ok, err = pcall(BR.SpawnAtPick, ply, self.Info, used)
+		if not ok then ErrorNoHalt("[LAMENT Danger Zone] couldn't spawn " .. tostring(ply) .. ": " .. tostring(err) .. "\n") end
 	end
 
 	self.Zone = BuildZone(self.Info, CurTime())
@@ -1504,7 +1624,7 @@ hook.Add("Player Activate", "LAMENT_BR_LateJoin", function(ply)
 		if not IsValid(ply) or not IsBRRound() then return end
 		if MODE.Info and (MODE.Selecting or MODE.Live) then
 			SendState(ply)
-			SendPlane(ply)
+			BR.SendPicks(ply)
 		end
 		if MODE.Live then SendZone(ply) end
 	end)

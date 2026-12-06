@@ -165,9 +165,6 @@ net.Receive("vip_notify", function()
 end)
 
 net.Receive("vip_reinforced", function()
-	local lply = LocalPlayer()
-	local msg = "You've been sent in with the evac team. Hold the evac point until the VIP gets there."
-	if IsValid(lply) and lply.Notify then lply:Notify(msg, nil, Color(60, 130, 255)) else chat.AddText(Color(60, 130, 255), msg) end
 	surface.PlaySound("snd_jack_hmcd_heli2.mp3")
 end)
 
@@ -178,12 +175,12 @@ local INTRO = {
 		objective = "Take out your phone and follow the beeps to find a signal. Call the evac, then reach it alive.",
 	},
 	Defender = {
-		role = "a Defender", color = Color(60, 130, 255), pose = "salute", kind = "protector",
+		role = "a SWAT Member", color = Color(60, 130, 255), pose = "salute", kind = "protector",
 		sound = {"lament/lam_judge.mp3", 2},
 		objective = "Keep the VIP alive while they hunt for a phone signal, then get them to the evac.",
 	},
 	Attacker = {
-		role = "an Attacker", color = Color(190, 35, 35), pose = "armed", kind = "killer",
+		role = "an Anarchist", color = Color(190, 35, 35), pose = "cheer", kind = "killer",
 		sound = {"lament/lam_executioner.mp3", 3},
 		objective = "Kill the VIP before they make it out.",
 	},
@@ -274,13 +271,7 @@ function MODE:HUDPaint()
 	if IntroActive() then DrawIntro() return end
 
 	local x, y = ScrW() * 0.5, ScreenScale(8)
-	local winner = GetGlobalInt("VIP_Winner", 0)
 
-	if zb.ROUND_STATE == 3 then
-		local text = winner == 1 and "THE VIP MADE IT OUT" or winner == 0 and "THE ATTACKERS WIN" or "ROUND CANCELLED"
-		Text(text, "VIP_HUD_Big", x, y, winner == 1 and colBlue or winner == 0 and colRed or colWhite)
-		return
-	end
 	if zb.ROUND_STATE ~= 1 then return end
 
 	local lply = LocalPlayer()
@@ -370,8 +361,8 @@ local setupFrame
 local GROUP_LABELS = {
 	VIP_CallPoint = "Hidden cell signal areas",
 	VIP_Evac = "Evac points",
-	VIP_Defenders = "VIP + defender spawns",
-	VIP_Attackers = "Attacker spawns",
+	VIP_Defenders = "VIP + SWAT spawns",
+	VIP_Attackers = "Anarchist spawns",
 }
 
 local function Action(action, arg)

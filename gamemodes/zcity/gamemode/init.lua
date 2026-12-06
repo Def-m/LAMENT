@@ -469,15 +469,6 @@ function hg.UpdateRoundTime(time, time2, time3)
 	net.Broadcast()
 end
 
--- LAMENT: the co-op exit is picked in modes/coop/sv_coop.lua (hg.CoopCampaign.SpawnMapEnd). It follows
--- the campaign order instead of just the changelevel farthest from the spawn, and no longer errors on
--- maps without a changelevel (the last map of each game) or without an info_player_start.
-hook.Add("PostCleanupMap","changelevel_generate",function()
-	if not CurrentRound or not CurrentRound() or CurrentRound().name != "coop" then return end
-	if hg.CoopCampaign and hg.CoopCampaign.SpawnMapEnd then
-		hg.CoopCampaign.SpawnMapEnd()
-	end
-end)
 
 function GM:EntityKeyValue( ent, key, value )
 

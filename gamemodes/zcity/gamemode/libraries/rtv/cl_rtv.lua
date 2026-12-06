@@ -1,6 +1,9 @@
 --;; ===================================
---;; Chudmorse map vote menu (client) - spotlight + live board layout
---;; F3 hides/shows it, 1-8 votes (9 and 0 for FEATURED maps), stars rate the current map.
+--;; Map vote menu (client)
+--;; MAPVOTE header with a countdown bar, a row of map tiles (featured maps included) and
+--;; random / reroll / extend underneath. The game behind it is blurred and drained of colour
+--;; and a quiet track plays while it is open.
+--;; F3 hides/shows it, 1-5 vote maps, 6 extend, 7 reroll, 8 random, 9 and 0 vote FEATURED maps.
 --;; ===================================
 zb = zb or {}
 
@@ -10,36 +13,60 @@ local MV = {
     players = 0,
     myVote = nil,
     result = nil,        -- {opt, map}
-    rating = {avg = 0, count = 0, mine = 0, rated = false},
     frame = nil,
     hidden = false,
+    cards = {},
 }
 
 local C = {
-    bg        = Color(12, 12, 14, 242),
-    header    = Color(0, 0, 0, 210),
-    red       = Color(200, 30, 36),
-    redDark   = Color(70, 12, 15, 235),
-    card      = Color(30, 30, 33, 230),
-    cardHover = Color(46, 46, 51, 240),
-    cardLow   = Color(20, 20, 22, 230),
-    badge     = Color(8, 8, 9, 235),
-    edge      = Color(120, 120, 126),
-    text      = Color(236, 236, 236),
-    dim       = Color(150, 150, 154),
-    faint     = Color(255, 255, 255, 24),
-    black     = Color(0, 0, 0, 220),
-    silver    = Color(215, 215, 220),
-    gold      = Color(235, 235, 240),   -- lit stars: bright silver
-    starOff   = Color(70, 70, 75),
-    rateBg    = Color(22, 22, 25, 235),
+    tile      = Color(31, 31, 31, 205),
+    tileHover = Color(48, 48, 48, 235),
+    border    = Color(180, 180, 180),
+    accent    = Color(225, 225, 225),
+    white     = Color(240, 240, 240),
+    text      = Color(220, 220, 220),
+    textIdle  = Color(188, 188, 188),
+    dim       = Color(140, 140, 140),
+    label     = Color(132, 132, 132),
+    red       = Color(205, 70, 70),
 }
+
+local SOUND_HOVER = "ui/rem_hover.wav"
+local SOUND_SELECT = "ui/rem_select.wav"
+local MUSIC_PATH = "sound/rem_track1.mp3"   -- quiet track while the vote is open
+local MUSIC_VOLUME = 0.22
 
 local OPTION_SLOT = {extend = 6, reroll = 7, random = 8}
 local SLOT_OPTION = {[6] = "extend", [7] = "reroll", [8] = "random"}
-local OPTION_COLOR = {extend = C.edge, reroll = C.edge, random = C.edge}
 
--- FEATURED: maps that run their own mode (HL2 co-op, battle royale), voted with 9 and 0
+local gradDown = Material("gui/gradient_down")
+local gradUp = Material("gui/gradient_up")
+
+local function U(n)
+    return math.floor(n * math.min(ScrW(), ScrH()) / 1000)
+end
+
+-- voter avatar size on the map tiles
+local function AV_SIZE() return U(30) end
+
+local function CreateFonts()
+    local scale = math.min(ScrW(), ScrH()) / 1000
+    local sans = "Roboto"
+    local cond = "Roboto" -- ships with gmod; bold Roboto matches the example
+    surface.CreateFont("LAMENT_MV_Title", {font = cond, size = math.max(26, math.floor(56 * scale)), weight = 800, antialias = true})
+    surface.CreateFont("LAMENT_MV_Timer", {font = sans, size = math.max(12, math.floor(16 * scale)), weight = 500, italic = true, antialias = true})
+    surface.CreateFont("LAMENT_MV_Name",  {font = cond, size = math.max(12, math.floor(17 * scale)), weight = 800, antialias = true})
+    surface.CreateFont("LAMENT_MV_Tiny",  {font = sans, size = math.max(10, math.floor(11 * scale)), weight = 700, antialias = true})
+    surface.CreateFont("LAMENT_MV_Tag",   {font = cond, size = math.max(14, math.floor(19 * scale)), weight = 800, antialias = true})
+    surface.CreateFont("LAMENT_MV_Small", {font = sans, size = math.max(11, math.floor(13 * scale)), weight = 500, antialias = true})
+    surface.CreateFont("LAMENT_MV_Pct",   {font = cond, size = math.max(20, math.floor(40 * scale)), weight = 800, antialias = true})
+    surface.CreateFont("LAMENT_MV_PctSm", {font = cond, size = math.max(14, math.floor(26 * scale)), weight = 800, antialias = true})
+    surface.CreateFont("LAMENT_MV_Glyph", {font = sans, size = math.max(18, math.floor(34 * scale)), weight = 500, antialias = true})
+end
+hook.Add("OnScreenSizeChanged", "LAMENT_MV_Fonts", CreateFonts)
+CreateFonts()
+
+--;; ---------- data helpers ----------
 local function FeaturedList()
     return MV.data and MV.data.featured or {}
 end
@@ -53,41 +80,9 @@ end
 
 local function FeaturedColor(f)
     local c = f and f.color
-    return c and Color(c[1] or 235, c[2] or 235, c[3] or 235) or C.silver
+    return c and Color(c[1] or 235, c[2] or 235, c[3] or 235) or C.accent
 end
 
-local function SlotKey(slot)
-    return slot == 10 and "0" or tostring(slot)
-end
-
-local gradUp = Material("gui/gradient_up")
-local gradDown = Material("gui/gradient_down")
-
-local function U(n)
-    return math.floor(n * ScrH() / 1080 + 0.5)
-end
-
-local function CreateFonts()
-    local f = "Verily Serif Mono"
-    surface.CreateFont("ChudMV_Label", {font = f, size = U(14), weight = 800})
-    surface.CreateFont("ChudMV_Title", {font = f, size = U(22), weight = 500})
-    surface.CreateFont("ChudMV_Timer", {font = f, size = U(40), weight = 600})
-    surface.CreateFont("ChudMV_Tiny",  {font = f, size = U(11), weight = 600})
-    surface.CreateFont("ChudMV_Small", {font = f, size = U(14), weight = 400})
-    surface.CreateFont("ChudMV_Name",  {font = f, size = U(19), weight = 700})
-    surface.CreateFont("ChudMV_Pct",   {font = f, size = U(25), weight = 800})
-    surface.CreateFont("ChudMV_Num",   {font = f, size = U(14), weight = 800})
-    surface.CreateFont("ChudMV_Big",   {font = f, size = U(36), weight = 800})
-    surface.CreateFont("ChudMV_Spot",  {font = f, size = U(32), weight = 800})
-    surface.CreateFont("ChudMV_Huge",  {font = f, size = U(46), weight = 800})
-end
-hook.Add("OnScreenSizeChanged", "ChudMV_Fonts", function()
-    CreateFonts()
-    if IsValid(MV.frame) then zb.BuildMapVote() end
-end)
-CreateFonts()
-
---;; ---------- helpers ----------
 local thumbs = {}
 local function Thumb(map)
     if not map or map == "" then return nil end
@@ -101,11 +96,6 @@ local function Thumb(map)
     end
     thumbs[map] = false
     return nil
-end
-
-local function Prefix(map)
-    local p = map:match("^([^_]+)_")
-    return p and p:upper() or nil
 end
 
 local function PrettyName(map)
@@ -127,121 +117,6 @@ local function Fit(text, font, maxw)
     return text .. "..."
 end
 
-local function DrawStar(cx, cy, r, col, rot)
-    local pts = {}
-    for i = 0, 9 do
-        local a = math.rad(-90 + (rot or 0) + i * 36)
-        local rr = (i % 2 == 0) and r or r * 0.45
-        pts[i + 1] = {x = cx + math.cos(a) * rr, y = cy + math.sin(a) * rr}
-    end
-    draw.NoTexture()
-    surface.SetDrawColor(col)
-    surface.DrawPoly({pts[2], pts[4], pts[6], pts[8], pts[10]})
-    for i = 1, 9, 2 do
-        surface.DrawPoly({pts[i == 1 and 10 or i - 1], pts[i], pts[i + 1]})
-    end
-end
-
-local function Outline(x, y, w, h, col, t)
-    surface.SetDrawColor(col)
-    surface.DrawOutlinedRect(x, y, w, h, t or 1)
-end
-
-local function TextShadow(text, font, x, y, col, ax, ay)
-    draw.SimpleText(text, font, x + 1, y + 2, C.black, ax, ay)
-    draw.SimpleText(text, font, x, y, col, ax, ay)
-end
-
---;; ---------- juice: springs, particles, shake ----------
--- Damped spring on obj.s toward target. Kick obj.sv for a bounce.
-local function Spring(obj, target, k, damp)
-    local dt = math.min(FrameTime(), 1 / 30)
-    obj.s = obj.s or 1
-    obj.sv = ((obj.sv or 0) + (target - obj.s) * (k or 300) * dt) * math.max(0, 1 - (damp or 16) * dt)
-    obj.s = obj.s + obj.sv * dt
-    return obj.s
-end
-
--- Draws with a scale around (x, y) in panel space; panel paints are offset in screen space.
-local function WithScale(panel, x, y, scale, fn)
-    if math.abs(scale - 1) < 0.005 then fn() return end
-    local sx, sy = panel:LocalToScreen(x, y)
-    local m = Matrix()
-    m:Translate(Vector(sx, sy, 0))
-    m:Scale(Vector(scale, scale, 1))
-    m:Translate(Vector(-sx, -sy, 0))
-    cam.PushModelMatrix(m, true)
-    fn()
-    cam.PopModelMatrix()
-end
-
-local particles = {}
-
--- Converts a point inside any child panel to frame space (particles live there).
-local function ToFrame(panel, x, y)
-    if not IsValid(MV.frame) then return x, y end
-    return MV.frame:ScreenToLocal(panel:LocalToScreen(x, y))
-end
-
-local function Emit(x, y, n, o)
-    for _ = 1, n do
-        if #particles > 500 then return end
-        local a = o.angle and (o.angle + math.Rand(-o.spread, o.spread)) or math.Rand(0, math.pi * 2)
-        local sp = math.Rand(o.speed[1], o.speed[2])
-        local col = istable(o.col) and o.col[math.random(#o.col)] or o.col
-        table.insert(particles, {
-            x = x + math.Rand(-(o.jitter or 0), o.jitter or 0),
-            y = y + math.Rand(-(o.jitter or 0), o.jitter or 0),
-            vx = math.cos(a) * sp, vy = math.sin(a) * sp - (o.up or 0),
-            g = o.gravity or 500, drag = o.drag or 1.5,
-            born = CurTime(), life = math.Rand(o.life[1], o.life[2]),
-            size = math.Rand(o.size[1], o.size[2]),
-            rot = math.Rand(0, 360), vr = math.Rand(-500, 500),
-            col = col, kind = o.kind or "dot",
-        })
-    end
-end
-
-local function DrawParticles()
-    local dt = math.min(FrameTime(), 1 / 30)
-    local now = CurTime()
-    local old = DisableClipping(true)
-    for i = #particles, 1, -1 do
-        local p = particles[i]
-        local t = (now - p.born) / p.life
-        if t >= 1 then
-            table.remove(particles, i)
-        else
-            p.vx = p.vx * math.max(0, 1 - p.drag * dt)
-            p.vy = (p.vy + p.g * dt) * math.max(0, 1 - p.drag * dt)
-            p.x, p.y = p.x + p.vx * dt, p.y + p.vy * dt
-            p.rot = p.rot + p.vr * dt
-            local a = 255 * (1 - t * t)
-            local col = Color(p.col.r, p.col.g, p.col.b, a)
-            local size = p.size * (1 - t * 0.6)
-            if p.kind == "star" then
-                DrawStar(p.x, p.y, size, col, p.rot)
-            elseif p.kind == "shard" then
-                local r = math.rad(p.rot)
-                local function pt(px, py)
-                    return {x = p.x + (px * math.cos(r) - py * math.sin(r)) * size, y = p.y + (px * math.sin(r) + py * math.cos(r)) * size}
-                end
-                draw.NoTexture()
-                surface.SetDrawColor(col)
-                surface.DrawPoly({pt(0, -1), pt(0.8, 0.7), pt(-0.6, 0.5)})
-            else
-                surface.SetDrawColor(col)
-                surface.DrawRect(p.x - size / 2, p.y - size / 2, size, size)
-            end
-        end
-    end
-    DisableClipping(old)
-end
-
-local function Shake(mag, dur)
-    MV.shake = {t = CurTime(), mag = mag, dur = dur}
-end
-
 local function Count(opt)
     local v = opt and MV.voters[opt]
     return v and #v or 0
@@ -253,10 +128,10 @@ local function TotalVotes()
     return n
 end
 
-local function TopCount()
-    local top = 0
-    for _, v in pairs(MV.voters) do top = math.max(top, #v) end
-    return top
+local function Pct(opt)
+    local total = TotalVotes()
+    if total <= 0 then return 0 end
+    return math.floor(Count(opt) / total * 100 + 0.5)
 end
 
 local function Offered(opt)
@@ -285,6 +160,10 @@ local function SlotOption(i)
     return MV.data and MV.data.maps and MV.data.maps[i]
 end
 
+local function SlotKey(slot)
+    return slot == 10 and "0" or tostring(slot)
+end
+
 local function OptionLabel(opt)
     if opt == "extend" then return "Extend map" end
     if opt == "reroll" then return "None of these" end
@@ -299,1000 +178,413 @@ local function MapTitle(map)
     return f and f.name or PrettyName(map)
 end
 
+local function Plays(map)
+    local p = MV.data and MV.data.plays
+    return p and tonumber(p[map]) or 0
+end
+
+-- card squash on click / key press
+local function Punch(card)
+    if not IsValid(card) then return end
+    card.punch = 0.9
+end
+
 local voteCD = 0
 local function CastVote(opt)
     if not Votable(opt) or voteCD > CurTime() or MV.myVote == opt then return end
     voteCD = CurTime() + 0.4
     MV.myVote = opt
-    MV.focus = opt
     net.Start("ZB_RockTheVote_vote")
         net.WriteString(opt)
     net.SendToServer()
-    surface.PlaySound("garrysmod/ui_click.wav")
+    surface.PlaySound(SOUND_SELECT)
     return true
 end
 
--- Click feedback for a card: squash-and-bounce, a ripple and red sparks.
-local function PunchCard(card, cx, cy)
-    if not IsValid(card) then return end
-    local w, h = card:GetSize()
-    cx, cy = cx or w / 2, cy or h / 2
-    card.bulge = card.bulge or {s = 1, sv = 0}
-    card.bulge.sv = card.bulge.sv - 2.2
-    card.ripples = card.ripples or {}
-    table.insert(card.ripples, {x = cx, y = cy, t = CurTime()})
-    local fx, fy = ToFrame(card, cx, cy)
-    local accent = card.opt and OPTION_COLOR[card.opt] or C.red
-    Emit(fx, fy, 14, {speed = {120, 380}, life = {0.35, 0.7}, size = {U(2), U(5)}, gravity = 700, up = 120, col = {color_white, C.silver, C.edge}})
+--;; ---------- ambient music ----------
+local music = {station = nil, loading = false, vol = 0}
+
+local function MusicTarget()
+    return (MV.data and IsValid(MV.frame) and not MV.hidden) and MUSIC_VOLUME or 0
 end
 
-local function PaintRipples(s, w, h, accent)
-    if not s.ripples then return end
-    for i = #s.ripples, 1, -1 do
-        local r = s.ripples[i]
-        local t = (CurTime() - r.t) / 0.5
-        if t >= 1 then
-            table.remove(s.ripples, i)
+local function MusicThink()
+    local target = MusicTarget()
+    if target > 0 and not IsValid(music.station) and not music.loading then
+        music.loading = true
+        sound.PlayFile(MUSIC_PATH, "noplay noblock", function(station)
+            music.loading = false
+            if not IsValid(station) then return end
+            if MusicTarget() <= 0 then station:Stop() return end
+            music.station = station
+            station:EnableLooping(true)
+            station:SetVolume(0)
+            station:Play()
+        end)
+    end
+    music.vol = math.Approach(music.vol, target, FrameTime() * 0.35)
+    if IsValid(music.station) then
+        music.station:SetVolume(music.vol)
+        if music.vol <= 0 and target <= 0 then
+            music.station:Stop()
+            music.station = nil
+        end
+    end
+end
+hook.Add("Think", "LAMENT_MV_Music", MusicThink)
+
+--;; ---------- backdrop: blurred, black & white game ----------
+hook.Add("PostDrawHUD", "LAMENT_MV_Backdrop", function()
+    local f = MV.frame
+    if not IsValid(f) or MV.hidden or not f:IsVisible() then return end
+    local mul = f:GetAlpha() / 255
+    if mul <= 0 then return end
+    cam.Start2D()
+        if hg and hg.PaintMenuBackgroundMono then
+            hg.PaintMenuBackgroundMono(ScrW(), ScrH(), mul)
         else
-            local rad = (1 - (1 - t) ^ 3) * w * 0.9
-            local a = 200 * (1 - t)
-            surface.DrawCircle(r.x, r.y, rad, accent.r, accent.g, accent.b, a)
-            surface.DrawCircle(r.x, r.y, rad + 1, accent.r, accent.g, accent.b, a * 0.6)
-            surface.DrawCircle(r.x, r.y, rad * 0.6, 255, 255, 255, a * 0.35)
+            surface.SetDrawColor(6, 6, 6, 220 * mul)
+            surface.DrawRect(0, 0, ScrW(), ScrH())
         end
-    end
-end
+    cam.End2D()
+end)
 
--- Percentage that pops whenever its vote count changes.
-local function PaintPct(s, text, x, y, ax)
-    local count = s.lastCount
-    if s.popCount ~= count then
-        if s.popCount ~= nil then s.pop = {s = 1, sv = 9} end
-        s.popCount = count
-    end
-    s.pop = s.pop or {s = 1, sv = 0}
-    local sc = Spring(s.pop, 1, 320, 14)
-    WithScale(s, x, y, sc, function()
-        TextShadow(text, "ChudMV_Pct", x, y, C.text, ax, TEXT_ALIGN_CENTER)
-    end)
-end
-
---;; Shows who voted for a card as small avatars.
-local function SyncAvatars(card, opt)
-    local list = MV.voters[opt] or {}
-    local sig = table.concat(list, ",")
-    if card.avatarSig == sig then return end
-    card.avatarSig = sig
-
-    for _, a in ipairs(card.avatars or {}) do
-        if IsValid(a) then a:Remove() end
-    end
-    card.avatars = {}
-    card.avatarExtra = 0
-
-    local shown = 0
-    for _, idx in ipairs(list) do
-        local ply = Entity(idx)
-        if IsValid(ply) and ply:IsPlayer() then
-            if shown >= card.maxAvatars then
-                card.avatarExtra = card.avatarExtra + 1
-            else
-                local s = card.avatarSize
-                local a = vgui.Create("AvatarImage", card)
-                a:SetSize(s, s)
-                a:SetPos(card.avatarX + shown * (s + U(6)), card.avatarY)
-                a:SetPlayer(ply, 32)
-                a:SetMouseInputEnabled(false)
-                table.insert(card.avatars, a)
-                shown = shown + 1
-            end
-        end
-    end
-end
-
---;; ---------- shared drawing for the board layout ----------
-local function DrawCover(mat, x, y, w, h, zoom, alpha)
-    zoom = zoom or 1
-    local us = 1 / zoom
-    local vs = math.min(1, h / w) / zoom
-    surface.SetDrawColor(255, 255, 255, alpha or 255)
-    surface.SetMaterial(mat)
-    surface.DrawTexturedRectUV(x, y, w, h, 0.5 - us / 2, 0.5 - vs / 2, 0.5 + us / 2, 0.5 + vs / 2)
-end
-
-local function NumberBox(num, x, y, s)
-    surface.SetDrawColor(C.badge)
-    surface.DrawRect(x, y, s, s)
-    Outline(x, y, s, s, Color(255, 255, 255, 40))
-    draw.SimpleText(tostring(num), "ChudMV_Num", x + s / 2, y + s / 2, C.text, TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
-end
-
-local function OptionGlyph(opt, x, y, s, big)
-    surface.SetDrawColor(18, 18, 20, 255)
-    surface.DrawRect(x, y, s, s)
-    Outline(x, y, s, s, Color(255, 255, 255, 30))
-    local font = big and "ChudMV_Huge" or "ChudMV_Name"
-    if opt == "extend" then
-        draw.SimpleText("+" .. (MV.data and MV.data.extendRounds or 8), font, x + s / 2, y + s / 2, C.text, TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
-    elseif opt == "reroll" then
-        draw.SimpleText("?", font, x + s / 2, y + s / 2, C.text, TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
+--;; ---------- drawing ----------
+local function DrawCover(mat, x, y, w, h, alpha)
+    local mw, mh = mat:Width(), mat:Height()
+    if mw <= 0 or mh <= 0 then return end
+    -- crop to fill
+    local ra, ta = mw / mh, w / h
+    local u0, v0, u1, v1 = 0, 0, 1, 1
+    if ra > ta then
+        local cut = (1 - ta / ra) / 2
+        u0, u1 = cut, 1 - cut
     else
-        local d = math.floor(s * 0.5)
-        local dx, dy = x + (s - d) / 2, y + (s - d) / 2
-        draw.RoundedBox(math.max(2, d / 8), dx, dy, d, d, C.silver)
-        local pip = math.max(2, math.floor(d * 0.15))
-        for _, p in ipairs({{0.27, 0.27}, {0.73, 0.27}, {0.5, 0.5}, {0.27, 0.73}, {0.73, 0.73}}) do
-            draw.RoundedBox(pip / 2, dx + d * p[1] - pip / 2, dy + d * p[2] - pip / 2, pip, pip, C.badge)
-        end
+        local cut = (1 - ra / ta) / 2
+        v0, v1 = cut, 1 - cut
+    end
+    surface.SetMaterial(mat)
+    surface.SetDrawColor(255, 255, 255, alpha)
+    surface.DrawTexturedRectUV(x, y, w, h, u0, v0, u1, v1)
+end
+
+local function Border(w, h, col, t)
+    surface.SetDrawColor(col)
+    for i = 0, (t or 1) - 1 do
+        surface.DrawOutlinedRect(i, i, w - i * 2, h - i * 2, 1)
     end
 end
 
-local function RatingOf(map)
-    local r = MV.data and MV.data.ratings and MV.data.ratings[map]
-    return r and r[1] or 0, r and r[2] or 0
+local function TileState(opt)
+    local out = IsOut(opt)
+    local winner = MV.result and MV.result.opt == opt
+    local loser = MV.result and not winner
+    local disabled = not Offered(opt)
+    return out, winner, loser, disabled
 end
 
-local function RatingText(map)
-    local avg, n = RatingOf(map)
-    if n == 0 then return "NEW" end
-    return string.format("%.1f/10  (%d)", avg, n)
-end
-
-local function OptionDesc(opt)
-    local d = MV.data
-    if opt == "extend" then
-        if not Offered(opt) then return "Extend limit reached" end
-        return "Stay on " .. PrettyName(d.current) .. " for " .. (d.extendRounds or 8) .. " more rounds"
-    elseif opt == "reroll" then
-        if not Offered(opt) then return "Already rerolled once" end
-        return "Throw these out and get new maps"
-    end
-    return "Any map on the server"
-end
-
-local function LeaderOpt()
-    local best, bestN = nil, 0
-    for opt, list in pairs(MV.voters) do
-        if #list > bestN and Offered(opt) then best, bestN = opt, #list end
-    end
-    return best
-end
-
---;; ---------- board rows ----------
-local function PaintRow(s, w, h)
-    local opt = s.curOpt
-    if not opt then
-        surface.SetDrawColor(C.cardLow)
-        surface.DrawRect(0, 0, w, h)
-        return true
-    end
-
-    local hov = s:IsHovered() and Votable(opt)
-    s.hf = Lerp(FrameTime() * 12, s.hf or 0, hov and 1 or 0)
-    local bg = C.card
-    surface.SetDrawColor(Lerp(s.hf, bg.r, C.cardHover.r), Lerp(s.hf, bg.g, C.cardHover.g), Lerp(s.hf, bg.b, C.cardHover.b), bg.a)
-    surface.DrawRect(0, 0, w, h)
+-- map / featured tile
+local function PaintMapTile(s, w, h)
+    local opt = s.opt
+    if not opt then return end
+    local out, winner, loser, disabled = TileState(opt)
     local fe = FeaturedEntry(opt)
     local fc = fe and FeaturedColor(fe)
-    if fe then
-        surface.SetDrawColor(fc.r, fc.g, fc.b, 22 + 18 * s.hf)
-        surface.DrawRect(0, 0, w, h)
-        surface.SetDrawColor(fc.r, fc.g, fc.b, 50)
-        surface.SetMaterial(gradDown)
-        surface.DrawTexturedRect(0, 0, w * 0.5, h)
-    end
+    local mine = MV.myVote == opt
+    local hl = s.HoverLerp or 0
+    local dimmed = out or loser or disabled
 
-    -- the row itself is the vote bar
-    local count, total = Count(opt), TotalVotes()
-    local leader = count > 0 and count == TopCount()
-    s.barFrac = Lerp(FrameTime() * 7, s.barFrac or 0, total > 0 and count / total or 0)
-    surface.SetDrawColor(255, 255, 255, leader and 34 or 18)
-    surface.DrawRect(0, 0, w * s.barFrac, h)
-    if s.barFrac > 0.002 then
-        surface.SetDrawColor(255, 255, 255, leader and 120 or 60)
-        surface.DrawRect(w * s.barFrac - 1, 0, 2, h)
-    end
-
-    -- left edge: red only for your own vote (featured rows keep their colour)
-    surface.SetDrawColor(MV.myVote == opt and C.red or fc or Color(255, 255, 255, 25))
-    surface.DrawRect(0, 0, U(3), h)
-
-    local bs = U(22)
-    NumberBox(SlotKey(s.slot), U(12), h / 2 - bs / 2, bs)
-
-    local ix = U(12) + bs + U(10)
-    local iw, ih = math.floor(h * 1.5), h - U(12)
-    local isMap = not OPTION_SLOT[opt]
-    if isMap then
-        local mat = Thumb(opt)
-        if mat then
-            DrawCover(mat, ix, U(6), iw, ih, 1 + 0.15 * s.hf, 230)
-        else
-            surface.SetDrawColor(36, 36, 40, 255)
-            surface.DrawRect(ix, U(6), iw, ih)
-            draw.SimpleText(Prefix(opt) or "?", "ChudMV_Num", ix + iw / 2, U(6) + ih / 2, C.dim, TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
-        end
-    else
-        iw = ih
-        OptionGlyph(opt, ix, U(6), ih)
-    end
-
-    local tx = ix + iw + U(12)
-    local pctX = w - U(14)
-    local nameW = w - tx - U(240)
-    draw.SimpleText(Fit(OptionLabel(opt), "ChudMV_Name", nameW), "ChudMV_Name", tx, h * 0.36, C.text, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
-
-    if isMap then
-        local sub = fe and fe.sub or (Prefix(opt) or "MAP")
-        draw.SimpleText(sub, "ChudMV_Tiny", tx, h * 0.72, fe and fc or C.dim, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
-        surface.SetFont("ChudMV_Tiny")
-        local sw = surface.GetTextSize(sub)
-        local _, n = RatingOf(opt)
-        draw.SimpleText("·  " .. RatingText(opt), "ChudMV_Tiny", tx + sw + U(8), h * 0.72, n == 0 and C.text or C.dim, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
-    else
-        draw.SimpleText(Fit(OptionDesc(opt), "ChudMV_Tiny", nameW), "ChudMV_Tiny", tx, h * 0.72, C.dim, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
-    end
-
-    local pct = total > 0 and math.Round(count / total * 100) or 0
-    s.lastCount = count
-    PaintPct(s, pct .. "%", pctX, h / 2, TEXT_ALIGN_RIGHT)
-    draw.SimpleText(count == 1 and "1 vote" or (count .. " votes"), "ChudMV_Tiny", pctX - U(70), h / 2, C.dim, TEXT_ALIGN_RIGHT, TEXT_ALIGN_CENTER)
-
-    PaintRipples(s, w, h, C.silver)
-
-    if hov then Outline(0, 0, w, h, Color(255, 255, 255, 70 * s.hf)) end
-    if MV.result and MV.result.opt == opt then
-        Outline(0, 0, w, h, Color(255, 255, 255, 150 + math.sin(CurTime() * 6) * 100), 2)
-    end
-    if IsOut(opt) or not Offered(opt) then
-        surface.SetDrawColor(6, 6, 7, 200)
-        surface.DrawRect(0, 0, w, h)
-        if IsOut(opt) then
-            draw.SimpleText("OUT", "ChudMV_Num", w - U(14), h / 2, C.dim, TEXT_ALIGN_RIGHT, TEXT_ALIGN_CENTER)
-        end
-    end
-    return true
-end
-
-local function RowThink(s)
-    local opt = s.fixedOpt or SlotOption(s.slot)
-    s.curOpt = opt
-    if opt then SyncAvatars(s, opt) end
-
-    local hov = s:IsHovered() and Votable(opt)
-    if hov then MV.focus, MV.focusT = opt, CurTime() end
-    s.bulge = s.bulge or {s = 1, sv = 0}
-    if hov and not s.hovWas then
-        s.bulge.sv = s.bulge.sv + 1.4
-        surface.PlaySound("garrysmod/ui_hover.wav")
-    end
-    s.hovWas = hov
-
-    local b = Spring(s.bulge, hov and 1.06 or 1, 300, 14)
-    s.curY = Lerp(math.min(FrameTime() * 9, 1), s.curY or s.targetY, s.targetY)
-    s:SetPos(s.baseX + (b - 1) * U(160), math.floor(s.curY + 0.5))
-    s:SetCursor(Votable(opt) and "hand" or "arrow")
-end
-
---;; ---------- spotlight (left side) with reviews ----------
-local function SpotOpt()
-    if MV.result then return MV.result.opt end
-    if MV.focus and (Offered(MV.focus) or MV.focus == MV.myVote) then return MV.focus end
-    return MV.myVote or LeaderOpt() or (MV.data.maps and MV.data.maps[1])
-end
-
-local wrapCache = {}
-local function Wrap(text, font, maxw)
-    local key = font .. maxw .. text
-    if wrapCache[key] then return wrapCache[key] end
-    surface.SetFont(font)
-    local lines, line = {}, ""
-    for word in text:gmatch("%S+") do
-        local try = line == "" and word or (line .. " " .. word)
-        if surface.GetTextSize(try) <= maxw then
-            line = try
-        else
-            if line ~= "" then table.insert(lines, line) end
-            while #word > 1 and surface.GetTextSize(word) > maxw do
-                local cut = #word
-                while cut > 1 and surface.GetTextSize(word:sub(1, cut)) > maxw do cut = cut - 1 end
-                table.insert(lines, word:sub(1, cut))
-                word = word:sub(cut + 1)
-            end
-            line = word
-        end
-    end
-    if line ~= "" then table.insert(lines, line) end
-    wrapCache[key] = lines
-    return lines
-end
-
-local function ScoreShade(score)
-    local k = math.Clamp((score - 1) / 9, 0, 1)
-    return Color(Lerp(k, 45, 225), Lerp(k, 45, 225), Lerp(k, 50, 230))
-end
-
-local function ReviewsFor(opt)
-    local d = MV.data
-    if not d or not d.reviews then return nil end
-    if opt == "extend" then return d.reviews[d.current] or {} end
-    if OPTION_SLOT[opt] then return nil end
-    return d.reviews[opt] or {}
-end
-
-local function DrawReview(rv, x, y, w)
-    local chip = U(38)
-    local col = ScoreShade(rv.s or 0)
-    surface.SetDrawColor(C.badge)
-    surface.DrawRect(x, y, chip, chip)
-    draw.SimpleText(tostring(rv.s or "?"), "ChudMV_Name", x + chip / 2, y + chip / 2 - U(3), col, TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
-    surface.SetDrawColor(255, 255, 255, 20)
-    surface.DrawRect(x, y + chip - U(3), chip, U(3))
-    surface.SetDrawColor(col)
-    surface.DrawRect(x, y + chip - U(3), chip * (rv.s or 0) / 10, U(3))
-
-    local tx, tw = x + chip + U(10), w - chip - U(10)
-    draw.SimpleText(Fit(rv.n ~= "" and rv.n or "Someone", "ChudMV_Tiny", tw), "ChudMV_Tiny", tx, y + U(6), C.dim, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
-    local lines = Wrap(rv.r or "", "ChudMV_Small", tw)
-    local ly = y + U(16)
-    for _, line in ipairs(lines) do
-        draw.SimpleText(line, "ChudMV_Small", tx, ly, C.text, TEXT_ALIGN_LEFT, TEXT_ALIGN_TOP)
-        ly = ly + U(17)
-    end
-    if istable(rv.g) and #rv.g > 0 then
-        local tagx = tx
-        surface.SetFont("ChudMV_Tiny")
-        for _, tag in ipairs(rv.g) do
-            local label = "#" .. tag
-            local tw2 = surface.GetTextSize(label) + U(10)
-            if tagx + tw2 > tx + tw then break end
-            surface.SetDrawColor(255, 255, 255, 14)
-            surface.DrawRect(tagx, ly + U(2), tw2, U(16))
-            draw.SimpleText(label, "ChudMV_Tiny", tagx + tw2 / 2, ly + U(10), C.silver, TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
-            tagx = tagx + tw2 + U(4)
-        end
-        ly = ly + U(20)
-    end
-    return math.max(chip, ly - y) + U(12)
-end
-
-local function DrawSpot(panel, opt, x, y, w, h)
-    local imgH = math.floor(math.min(h * 0.36, U(230)))
-    local isMap = not OPTION_SLOT[opt]
-    local imgMap = isMap and opt or (opt == "extend" and MV.data.current) or nil
-
-    surface.SetDrawColor(C.cardLow)
-    surface.DrawRect(x, y, w, h)
-
-    local mat = imgMap and Thumb(imgMap)
-    if mat then
-        DrawCover(mat, x, y, w, imgH, 1.06 + math.sin(CurTime() * 0.4) * 0.04, 255)
-    elseif isMap then
-        surface.SetDrawColor(30, 30, 33, 255)
-        surface.DrawRect(x, y, w, imgH)
-        draw.SimpleText(Prefix(opt) or "?", "ChudMV_Huge", x + w / 2, y + imgH / 2, Color(255, 255, 255, 40), TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
-    else
-        surface.SetDrawColor(20, 20, 22, 255)
-        surface.DrawRect(x, y, w, imgH)
-    end
-    if not isMap then
-        local s = math.floor(imgH * 0.45)
-        OptionGlyph(opt, x + w / 2 - s / 2, y + imgH / 2 - s / 2 - U(10), s, true)
-    end
-    surface.SetDrawColor(0, 0, 0, 235)
-    surface.SetMaterial(gradUp)
-    surface.DrawTexturedRect(x, y + imgH * 0.35, w, imgH * 0.65 + 1)
-    local fe = FeaturedEntry(opt)
-    if fe then
-        local fc = FeaturedColor(fe)
-        surface.SetDrawColor(fc.r, fc.g, fc.b, 255)
-        surface.DrawRect(x, y, w, U(4))
-    end
-
-    local tag
-    if MV.result and MV.result.opt == opt then tag = opt == "extend" and "STAYING" or "NEXT MAP"
-    elseif MV.myVote == opt then tag = "YOUR VOTE"
-    elseif Count(opt) > 0 and Count(opt) == TopCount() then tag = "LEADING"
-    end
-    if tag then
-        surface.SetFont("ChudMV_Tiny")
-        local tw = surface.GetTextSize(tag) + U(14)
-        surface.SetDrawColor(MV.myVote == opt and not MV.result and C.red or C.badge)
-        surface.DrawRect(x + U(12), y + U(12), tw, U(22))
-        draw.SimpleText(tag, "ChudMV_Tiny", x + U(12) + tw / 2, y + U(23), C.text, TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
-    end
-
-    local count, total = Count(opt), TotalVotes()
-    local pct = total > 0 and math.Round(count / total * 100) or 0
-    draw.SimpleText(pct .. "%", "ChudMV_Pct", x + w - U(14), y + U(23), C.text, TEXT_ALIGN_RIGHT, TEXT_ALIGN_CENTER)
-
-    local sub = fe and ("FEATURED  ·  " .. fe.sub) or (isMap and (Prefix(opt) or "MAP") or "OPTION")
-    draw.SimpleText(sub, "ChudMV_Tiny", x + U(16), y + imgH - U(46), C.dim, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
-    TextShadow(Fit(OptionLabel(opt), "ChudMV_Spot", w - U(32)), "ChudMV_Spot", x + U(16), y + imgH - U(20), C.text, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
-
-    -- stat line: score + votes
-    local sy = y + imgH + U(24)
-    if imgMap then
-        local avg, n = RatingOf(imgMap)
-        if n > 0 then
-            draw.SimpleText(string.format("%.1f", avg), "ChudMV_Pct", x + U(16), sy, ScoreShade(avg), TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
-            surface.SetFont("ChudMV_Pct")
-            local aw = surface.GetTextSize(string.format("%.1f", avg))
-            draw.SimpleText("/10  ·  " .. n .. (n == 1 and " rating" or " ratings"), "ChudMV_Small", x + U(18) + aw, sy + U(3), C.dim, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
-        else
-            draw.SimpleText("NEW  ·  not rated yet", "ChudMV_Small", x + U(16), sy, C.dim, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
-        end
-    else
-        draw.SimpleText(Fit(OptionDesc(opt), "ChudMV_Small", w - U(120)), "ChudMV_Small", x + U(16), sy, C.dim, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
-    end
-    draw.SimpleText(count == 1 and "1 vote" or (count .. " votes"), "ChudMV_Small", x + w - U(16), sy, C.dim, TEXT_ALIGN_RIGHT, TEXT_ALIGN_CENTER)
-
-    -- what a featured map plays like
-    if fe and fe.desc ~= "" then
-        local lines = Wrap(fe.desc, "ChudMV_Small", w - U(32))
-        local n = math.min(#lines, 3)
-        for i = 1, n do
-            draw.SimpleText(lines[i], "ChudMV_Small", x + U(16), sy + U(6) + i * U(18), C.text, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
-        end
-        sy = sy + U(12) + n * U(18)
-    end
-
-    -- most used tags
-    local tagMap = imgMap
-    local tc = tagMap and MV.data.tagCounts and MV.data.tagCounts[tagMap]
-    if tc and #tc > 0 then
-        local tagx = x + U(16)
-        for _, pair in ipairs(tc) do
-            local label = "#" .. pair[1] .. "  " .. pair[2]
-            surface.SetFont("ChudMV_Tiny")
-            local tw2 = surface.GetTextSize(label) + U(14)
-            if tagx + tw2 > x + w - U(16) then break end
-            surface.SetDrawColor(255, 255, 255, 22)
-            surface.DrawRect(tagx, sy + U(18), tw2, U(20))
-            Outline(tagx, sy + U(18), tw2, U(20), Color(255, 255, 255, 30))
-            draw.SimpleText(label, "ChudMV_Tiny", tagx + tw2 / 2, sy + U(28), C.text, TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
-            tagx = tagx + tw2 + U(6)
-        end
-        sy = sy + U(26)
-    end
-
-    -- reviews
-    local list = ReviewsFor(opt)
-    local ly = sy + U(28)
-    surface.SetDrawColor(255, 255, 255, 18)
-    surface.DrawRect(x + U(16), ly, w - U(32), 1)
-    if not list then
-        draw.SimpleText("Press " .. (OPTION_SLOT[opt] or "?") .. " to vote for this", "ChudMV_Small", x + U(16), ly + U(24), C.dim, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
-        return
-    end
-
-    local label = opt == "extend" and ("REVIEWS OF " .. string.upper(PrettyName(MV.data.current))) or "REVIEWS"
-    draw.SimpleText(Fit(label, "ChudMV_Tiny", w - U(80)), "ChudMV_Tiny", x + U(16), ly + U(16), C.dim, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
-    draw.SimpleText(#list .. (#list == 1 and " review" or " reviews"), "ChudMV_Tiny", x + w - U(16), ly + U(16), C.dim, TEXT_ALIGN_RIGHT, TEXT_ALIGN_CENTER)
-
-    local top = ly + U(32)
-    local areaH = y + h - U(10) - top
-    if #list == 0 then
-        draw.SimpleText("No written reviews yet.", "ChudMV_Small", x + U(16), top + U(10), C.dim, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
-        return
-    end
-
-    -- scrollable list (mouse wheel over the left panel)
-    local sx, sy2 = panel:LocalToScreen(math.max(0, x), top)
-    local ex, ey = panel:LocalToScreen(math.min(panel:GetWide(), x + w), top + areaH)
-    render.SetScissorRect(sx, sy2, ex, ey, true)
-    local cy = top - (MV.reviewScroll or 0)
-    for _, rv in ipairs(list) do
-        cy = cy + DrawReview(rv, x + U(16), cy, w - U(32))
-    end
-    render.SetScissorRect(0, 0, 0, 0, false)
-
-    local contentH = cy + (MV.reviewScroll or 0) - top
-    MV.reviewMax = math.max(0, contentH - areaH)
-    if MV.reviewMax > 0 then
-        local barH = math.max(U(20), areaH * areaH / contentH)
-        local by = top + (areaH - barH) * ((MV.reviewScroll or 0) / MV.reviewMax)
-        surface.SetDrawColor(255, 255, 255, 40)
-        surface.DrawRect(x + w - U(6), by, U(3), barH)
-        if (MV.reviewScroll or 0) < MV.reviewMax - 2 then
-            surface.SetDrawColor(C.cardLow.r, C.cardLow.g, C.cardLow.b, 255)
-            surface.SetMaterial(gradUp)
-            surface.DrawTexturedRect(x, top + areaH - U(30), w - U(8), U(30))
-        end
-    end
-end
-
-local function PaintSpotlight(s, w, h)
-    local opt = SpotOpt()
-    if not opt then return end
-    if opt ~= MV.spotOpt then
-        MV.spotPrev, MV.spotOpt, MV.spotT = MV.spotOpt, opt, CurTime()
-        MV.reviewScroll, MV.reviewScrollTarget = 0, 0
-    end
-    MV.reviewScrollTarget = math.Clamp(MV.reviewScrollTarget or 0, 0, MV.reviewMax or 0)
-    MV.reviewScroll = Lerp(math.min(FrameTime() * 14, 1), MV.reviewScroll or 0, MV.reviewScrollTarget)
-
-    local t = math.Clamp((CurTime() - (MV.spotT or 0)) / 0.22, 0, 1)
-    local e = 1 - (1 - t) ^ 3
-    if MV.spotPrev and t < 1 then
-        surface.SetAlphaMultiplier(1 - e)
-        DrawSpot(s, MV.spotPrev, -U(30) * e, 0, w, h)
-    end
-    surface.SetAlphaMultiplier(e)
-    DrawSpot(s, MV.spotOpt, U(30) * (1 - e), 0, w, h)
-    surface.SetAlphaMultiplier(1)
-    return true
-end
-
---;; ---------- rate + review (slider, 1-10) ----------
-local SPARK_COLS = {color_white, color_white, C.silver, C.silver, Color(150, 150, 156), C.red}
-
-local function MakeBarCrack()
-    -- a jagged line running along the bar, plus a few splits across it
-    local main, x = {}, 0
-    while x < 1 do
-        table.insert(main, {x = x, y = math.Rand(-0.9, 0.9)})
-        x = x + math.Rand(0.04, 0.09)
-    end
-    table.insert(main, {x = 1, y = math.Rand(-0.6, 0.6)})
-    local splits = {}
-    for _ = 1, 4 do
-        local sx = math.Rand(0.08, 0.92)
-        table.insert(splits, {{x = sx, y = -1.8}, {x = sx + math.Rand(-0.02, 0.02), y = math.Rand(-0.3, 0.3)}, {x = sx + math.Rand(-0.03, 0.03), y = 1.8}})
-    end
-    return {main = main, splits = splits, t = CurTime()}
-end
-
-local function SliderX(s, v)
-    local pad = s.trackPad
-    return pad + (v - 1) / 9 * (s:GetWide() - pad * 2)
-end
-
-local function SliderValue(s, x)
-    local pad = s.trackPad
-    return math.Clamp(math.Round((x - pad) / (s:GetWide() - pad * 2) * 9) + 1, 1, 10)
-end
-
-local function KnobScreen(s, v)
-    return ToFrame(s, SliderX(s, v), s:GetTall() / 2)
-end
-
-local function RateFX(score)
-    local s = MV.slider
-    if not IsValid(s) then return end
-    s.knob = s.knob or {s = 1, sv = 0}
-    s.knob.sv = s.knob.sv + 10
-
-    if score == 1 then
-        MV.crack = MakeBarCrack()
-        surface.PlaySound("physics/glass/glass_cup_break1.wav")
-        Shake(U(7), 0.35)
-        local w, h = s:GetWide(), s:GetTall()
-        for k = 1, 5 do
-            local fx, fy = ToFrame(s, s.trackPad + (w - s.trackPad * 2) * (k - 0.5) / 5, h / 2)
-            Emit(fx, fy, 3, {kind = "shard", speed = {50, 180}, up = 90, gravity = 1100, life = {0.6, 1.0}, size = {U(3), U(6)}, col = {Color(110, 110, 116), Color(70, 70, 75)}})
-            Emit(fx, fy, 4, {speed = {20, 90}, gravity = 250, drag = 3, life = {0.4, 0.9}, size = {U(1), U(3)}, jitter = U(6), col = {Color(90, 90, 95), Color(55, 55, 60)}})
-        end
-        return
-    end
-
-    MV.crack = nil
-    local fx, fy = KnobScreen(s, score)
-
-    if score == 10 then
-        s.boomAt = CurTime()
-        surface.PlaySound("buttons/button9.wav")
-        timer.Simple(0.3, function()
-            if not IsValid(s) then return end
-            local bx, by = KnobScreen(s, 10)
-            Emit(bx, by, 46, {speed = {180, 560}, up = 80, gravity = 420, life = {0.7, 1.3}, size = {U(2), U(6)}, col = SPARK_COLS})
-            Emit(bx, by, 26, {speed = {60, 260}, gravity = 180, life = {0.3, 0.7}, size = {U(1), U(3)}, col = SPARK_COLS})
-            -- a shower along the whole bar
-            for k = 1, 9 do
-                local px, py = ToFrame(s, SliderX(s, k), s:GetTall() / 2)
-                Emit(px, py, 3, {speed = {40, 200}, up = 140, gravity = 500, life = {0.5, 0.9}, size = {U(1), U(3)}, col = SPARK_COLS})
-            end
-            surface.PlaySound("garrysmod/balloon_pop_cute.wav")
-            Shake(U(4), 0.25)
-            MV.rateFlash = CurTime()
-        end)
-    else
-        Emit(fx, fy, score >= 8 and 16 or 7, {speed = {60, 240}, up = 100, gravity = 500, life = {0.4, 0.8}, size = {U(1), U(4)}, col = SPARK_COLS})
-        surface.PlaySound("garrysmod/ui_click.wav")
-    end
-end
-
-local function TagMask(set)
-    local mask = 0
-    for i, tag in ipairs(MV.data and MV.data.tagList or {}) do
-        if set[tag] then mask = mask + 2 ^ (i - 1) end
-    end
-    return mask
-end
-
-local function SetFromList(list)
-    local set = {}
-    for _, tag in ipairs(list or {}) do set[tag] = true end
-    return set
-end
-
-local function SendRating(score, text, mask)
-    if MV.rateCD and MV.rateCD > CurTime() then return false end
-    MV.rateCD = CurTime() + 0.5
-    MV.rating.mine = score
-    net.Start("ZB_MapVote_Rate")
-        net.WriteUInt(score, 4)
-        net.WriteBool(text ~= nil)
-        if text ~= nil then net.WriteString(text) end
-        net.WriteBool(mask ~= nil)
-        if mask ~= nil then net.WriteUInt(mask, 8) end
-    net.SendToServer()
-    return true
-end
-
-local function ReviewChanged()
-    local entry = MV.reviewEntry
-    local text = IsValid(entry) and string.Trim(entry:GetValue() or "") or ""
-    local mask = TagMask(MV.tagSel or {})
-    local changed = text ~= (MV.rating.myText or "") or mask ~= TagMask(SetFromList(MV.rating.myTags))
-    return changed and (text ~= "" or mask ~= 0), text, mask
-end
-
-local function PaintSlider(s, w, h)
-    local pad = s.trackPad
-    local cy = h / 2
-    local th = U(8)
-    local mine = MV.rating.mine
-    local v = s.dragging and s.dragVal or mine
-    local cracked = not s.dragging and mine == 1 and MV.crack
-
-    local ox, oy = 0, 0
-    if cracked then
-        local ct = CurTime() - MV.crack.t
-        if ct < 0.35 then
-            local m = U(4) * (1 - ct / 0.35)
-            ox, oy = math.Rand(-m, m), math.Rand(-m, m)
-        end
-    end
-
-    local old = DisableClipping(true)
-    -- track
-    draw.RoundedBox(th / 2, pad + ox, cy - th / 2 + oy, w - pad * 2, th, Color(255, 255, 255, cracked and 12 or 22))
-    for k = 1, 10 do
-        local tx = SliderX(s, k) + ox
-        surface.SetDrawColor(255, 255, 255, (v > 0 and k <= v) and 0 or 50)
-        surface.DrawRect(tx - 1, cy + th / 2 + U(4) + oy, 2, U(4))
-    end
-
-    -- fill
-    if v > 0 then
-        local fx = SliderX(s, v)
-        s.fillX = Lerp(math.min(FrameTime() * 18, 1), s.fillX or pad, fx)
-        local fillCol = cracked and Color(80, 80, 86) or ScoreShade(v)
-        draw.RoundedBox(th / 2, pad + ox, cy - th / 2 + oy, math.max(th, s.fillX - pad), th, fillCol)
-    else
-        s.fillX = pad
-    end
-
-    if cracked then
-        local L, W = pad + ox, w - pad * 2
-        local function line(pts, col, dy)
-            surface.SetDrawColor(col)
-            for k = 1, #pts - 1 do
-                local a, b = pts[k], pts[k + 1]
-                surface.DrawLine(L + a.x * W, cy + oy + a.y * th + dy, L + b.x * W, cy + oy + b.y * th + dy)
-            end
-        end
-        local dark = Color(6, 6, 7, 255)
-        line(MV.crack.main, dark, 0) line(MV.crack.main, dark, 1)
-        line(MV.crack.main, Color(C.red.r, C.red.g, C.red.b, 200), -1)
-        for _, sp in ipairs(MV.crack.splits) do line(sp, dark, 0) end
-    end
-
-    -- knob
-    s.knob = s.knob or {s = 1, sv = 0}
-    local mx, my = s:CursorPos()
-    local kx = (v > 0 and s.fillX or pad) + ox
-    local nearKnob = s:IsHovered() and math.abs(mx - kx) < U(18)
-    local target = s.dragging and 1.3 or (nearKnob and 1.45 or (s:IsHovered() and 1.12 or 1))
-    local sc = Spring(s.knob, target, 340, 13)
-    local kcol = v > 0 and (cracked and Color(110, 110, 116) or color_white) or Color(120, 120, 126)
-
-    if s.boomAt then
-        local t = (CurTime() - s.boomAt) / 0.3
-        if t < 1 then
-            sc = 1 + t * t * 1.8
-            s.knob.s, s.knob.sv = sc, 0
-            kcol = color_white
-            local gr = U(11) * sc * 1.8
-            draw.RoundedBox(gr, kx - gr, cy + oy - gr, gr * 2, gr * 2, Color(255, 255, 255, 40 * t))
-        else
-            s.boomAt = nil
-            s.knob.s, s.knob.sv = 0.2, 14
-        end
-    end
-
-    local r = math.floor(U(11) * sc)
-    if nearKnob or s.dragging then
-        local gr = r + U(5)
-        draw.RoundedBox(gr, kx - gr, cy + oy - gr, gr * 2, gr * 2, Color(255, 255, 255, 30))
-    end
-    draw.RoundedBox(r, kx - r, cy + oy - r, r * 2, r * 2, Color(0, 0, 0, 200))
-    local ri = math.max(1, r - U(2))
-    draw.RoundedBox(ri, kx - ri, cy + oy - ri, ri * 2, ri * 2, kcol)
-
-    -- bubble while dragging
-    if s.dragging and v > 0 then
-        local bw, bh = U(34), U(24)
-        local by = cy - r - U(10) - bh
-        surface.SetDrawColor(C.badge)
-        surface.DrawRect(kx - bw / 2, by, bw, bh)
-        Outline(kx - bw / 2, by, bw, bh, Color(255, 255, 255, 60))
-        draw.SimpleText(tostring(v), "ChudMV_Num", kx, by + bh / 2, C.text, TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
-    end
-
-    if v == 0 and not s:IsHovered() then
-        draw.SimpleText("slide to rate  ->", "ChudMV_Tiny", pad + U(22), cy - U(14), C.dim, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
-    end
-    DisableClipping(old)
-    return true
-end
-
-local function SliderThink(s)
-    if s.dragging then
-        local v = SliderValue(s, (s:CursorPos()))
-        if v ~= s.dragVal then
-            s.dragVal = v
-            s.knob = s.knob or {s = 1, sv = 0}
-            s.knob.sv = s.knob.sv + 4
-            MV.scorePop = {s = 1, sv = 6}
-            surface.PlaySound("garrysmod/ui_hover.wav")
-        end
-        if not input.IsMouseDown(MOUSE_LEFT) then s:OnMouseReleased(MOUSE_LEFT) end
-    end
-    s:SetCursor(s.dragging and "sizewe" or "hand")
-end
-
-local function SliderPressed(s, code)
-    if code ~= MOUSE_LEFT then return end
-    s.dragging = true
-    s:MouseCapture(true)
-    s.dragVal = SliderValue(s, (s:CursorPos()))
-    MV.scorePop = {s = 1, sv = 6}
-    surface.PlaySound("garrysmod/ui_hover.wav")
-end
-
-local function SliderReleased(s, code)
-    if code ~= MOUSE_LEFT or not s.dragging then return end
-    s.dragging = false
-    s:MouseCapture(false)
-    local v = s.dragVal
-    if v and v >= 1 and SendRating(v) then RateFX(v) end
-end
-
-local function PaintRateBox(s, w, h)
-    local d = MV.data
-    surface.SetDrawColor(C.rateBg)
+    -- cover
+    surface.SetDrawColor(18, 18, 18, 240)
     surface.DrawRect(0, 0, w, h)
-    surface.SetDrawColor(255, 255, 255, 25)
-    surface.DrawRect(0, 0, w, 1)
+    local mat = Thumb(opt)
+    if mat then
+        DrawCover(mat, 0, 0, w, h, dimmed and 70 or (200 + 55 * hl))
+    else
+        draw.SimpleText(string.upper(string.Left(PrettyName(opt), 2)), "LAMENT_MV_Pct", w / 2, h / 2, Color(255, 255, 255, 18), TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
+    end
+    -- readable top
+    surface.SetMaterial(gradDown)
+    surface.SetDrawColor(0, 0, 0, 230)
+    surface.DrawTexturedRect(0, 0, w, h * 0.6)
+    surface.SetMaterial(gradUp)
+    surface.SetDrawColor(0, 0, 0, 170)
+    surface.DrawTexturedRect(0, h * 0.7, w, h * 0.3)
 
-    if MV.rateFlash then
-        local t = (CurTime() - MV.rateFlash) / 0.6
-        if t < 1 then
-            surface.SetDrawColor(255, 255, 255, 60 * (1 - t))
-            surface.DrawRect(0, 0, w, h)
-        else
-            MV.rateFlash = nil
-        end
+    local pad = U(8)
+    draw.SimpleText(Fit(string.upper(MapTitle(opt)), "LAMENT_MV_Name", w - pad * 2), "LAMENT_MV_Name", pad, pad, C.white, TEXT_ALIGN_LEFT, TEXT_ALIGN_TOP)
+    local sub
+    if fe then
+        sub = "FEATURED" .. (fe.sub and ("  /  " .. string.upper(fe.sub)) or "")
+    else
+        local n = Plays(opt)
+        sub = "PLAYED " .. n .. (n == 1 and " TIME" or " TIMES")
+    end
+    draw.SimpleText(Fit(sub, "LAMENT_MV_Tiny", w - pad * 2), "LAMENT_MV_Tiny", pad, pad + U(20), fc or C.textIdle, TEXT_ALIGN_LEFT, TEXT_ALIGN_TOP)
+    draw.SimpleText(Pct(opt) .. "%", "LAMENT_MV_Pct", pad, pad + U(34), C.white, TEXT_ALIGN_LEFT, TEXT_ALIGN_TOP)
+
+    -- bottom: key badge, votes, tags
+    local by = h - pad - U(3) - AV_SIZE() / 2 - U(9)
+    if (s.extraVoters or 0) > 0 then
+        draw.SimpleText("+" .. s.extraVoters, "LAMENT_MV_Tag", w - pad, by + U(9), C.textIdle, TEXT_ALIGN_RIGHT, TEXT_ALIGN_CENTER)
+    end
+    local tag = winner and (opt == "extend" and "STAYING" or "NEXT MAP") or (out and "OUT") or nil
+    if tag then
+        -- its own line above the voter avatars, so a full row of avatars never covers it
+        draw.SimpleText(tag, "LAMENT_MV_Tag", pad, by + U(9) - AV_SIZE() / 2 - U(14), winner and C.white or (out and C.dim or C.accent), TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
     end
 
-    -- title row
-    draw.SimpleText("RATE", "ChudMV_Tiny", U(14), U(18), C.dim, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
-    surface.SetFont("ChudMV_Tiny")
-    local lw = surface.GetTextSize("RATE")
-    draw.SimpleText(Fit(PrettyName(d.current), "ChudMV_Name", w * 0.4), "ChudMV_Name", U(22) + lw, U(18), C.text, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
-
-    local rated = MV.rating.rated
-    local pillTxt = "+" .. (d.rateKarma or 5) .. " KARMA"
-    local pw = surface.GetTextSize(pillTxt) + U(20)
-    local ph = U(22)
-    local px = w - U(14) - pw
-    draw.RoundedBox(ph / 2, px, U(18) - ph / 2, pw, ph, rated and Color(60, 60, 64, 230) or C.edge)
-    draw.RoundedBox(ph / 2 - 1, px + 1, U(18) - ph / 2 + 1, pw - 2, ph - 2, rated and Color(28, 28, 30, 230) or Color(45, 45, 50, 255))
-    draw.SimpleText(pillTxt, "ChudMV_Tiny", px + pw / 2, U(18), rated and C.dim or C.text, TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
-
-    local avgTxt = MV.rating.count > 0 and string.format("%.1f/10 avg  ·  %d rating%s", MV.rating.avg, MV.rating.count, MV.rating.count == 1 and "" or "s") or "No ratings yet"
-    draw.SimpleText(avgTxt, "ChudMV_Tiny", px - U(12), U(18), C.dim, TEXT_ALIGN_RIGHT, TEXT_ALIGN_CENTER)
-
-    if MV.karmaPop then
-        local t = (CurTime() - MV.karmaPop) / 1.1
-        if t < 1 then
-            local old = DisableClipping(true)
-            local y = U(18) - U(36) * (1 - (1 - t) ^ 2)
-            draw.SimpleTextOutlined(pillTxt, "ChudMV_Num", px + pw / 2, y, Color(255, 255, 255, 255 * (1 - t)), TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER, 1, Color(0, 0, 0, 200 * (1 - t)))
-            DisableClipping(old)
-        else
-            MV.karmaPop = nil
-        end
+    -- vote share bar along the bottom edge
+    local share = Pct(opt) / 100
+    s.shareLerp = Lerp(math.min(FrameTime() * 8, 1), s.shareLerp or 0, share)
+    if s.shareLerp > 0.002 then
+        surface.SetDrawColor(C.accent.r, C.accent.g, C.accent.b, 200)
+        surface.DrawRect(0, h - U(3), w * s.shareLerp, U(3))
     end
 
-    -- big score readout to the right of the slider
-    local sl = MV.slider
-    local v = IsValid(sl) and sl.dragging and sl.dragVal or MV.rating.mine
-    local bx = w - U(14) - s.scoreW
-    local sy = IsValid(sl) and select(2, sl:GetPos()) + sl:GetTall() / 2 or U(56)
-    MV.scorePop = MV.scorePop or {s = 1, sv = 0}
-    local sc = Spring(MV.scorePop, 1, 320, 13)
-    WithScale(s, bx + s.scoreW / 2, sy, sc, function()
-        if v > 0 then
-            draw.SimpleText(tostring(v), "ChudMV_Huge", bx + s.scoreW / 2 - U(8), sy, (v == 1 and MV.crack and not (IsValid(sl) and sl.dragging)) and C.dim or ScoreShade(math.max(v, 4)), TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
-            draw.SimpleText("/10", "ChudMV_Tiny", bx + s.scoreW - U(6), sy + U(10), C.dim, TEXT_ALIGN_RIGHT, TEXT_ALIGN_CENTER)
-        else
-            draw.SimpleText("-", "ChudMV_Huge", bx + s.scoreW / 2, sy, C.dim, TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
-        end
-    end)
-
-    -- character counter under the review box
-    local entry = MV.reviewEntry
-    if IsValid(entry) then
-        local ex, ey = entry:GetPos()
-        local len = utf8.len(entry:GetValue() or "") or 0
-        local max = d.reviewMax or 140
-        local hint
-        if MV.rating.mine == 0 then
-            hint = "Slide to give a score first, then tag or review it"
-        elseif MV.rating.myText and MV.rating.myText ~= "" then
-            hint = "Your review is posted. Post again to replace it"
-        else
-            hint = "Pick up to " .. (d.maxTags or 3) .. " tags and/or write a review"
-        end
-        local hy = ey + entry:GetTall() + U(12)
-        draw.SimpleText(hint, "ChudMV_Tiny", ex, hy, C.dim, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
-        draw.SimpleText(len .. "/" .. max, "ChudMV_Tiny", ex + entry:GetWide(), hy, len >= max and C.red or C.dim, TEXT_ALIGN_RIGHT, TEXT_ALIGN_CENTER)
+    if dimmed then
+        surface.SetDrawColor(0, 0, 0, 120)
+        surface.DrawRect(0, 0, w, h)
     end
-    return true
-end
 
-local function TryPostReview()
-    local entry = MV.reviewEntry
-    if not IsValid(entry) or MV.rating.mine == 0 then return end
-    local ok, text, mask = ReviewChanged()
-    if not ok then return end
-    if not SendRating(MV.rating.mine, text, mask) then return end
-    MV.rating.myText = text
-    local tags = {}
-    for i, tag in ipairs(MV.data.tagList or {}) do
-        if (MV.tagSel or {})[tag] then table.insert(tags, tag) end
+    -- border: featured colour, white when voted / winner, brighter on hover
+    if fc then
+        surface.SetDrawColor(fc.r, fc.g, fc.b, 230)
+        surface.DrawRect(0, 0, w, U(3))
     end
-    MV.rating.myTags = tags
-    entry:KillFocus()
-    surface.PlaySound("garrysmod/content_downloaded.wav")
-    local btn = MV.postBtn
-    if IsValid(btn) then
-        btn.pop = {s = 1, sv = 8}
-        local w, h = btn:GetSize()
-        local fx, fy = ToFrame(btn, w / 2, h / 2)
-        Emit(fx, fy, 14, {speed = {60, 260}, up = 80, gravity = 500, life = {0.4, 0.8}, size = {U(1), U(4)}, col = SPARK_COLS})
+    if winner or mine then
+        Border(w, h, Color(255, 255, 255, 230), 2)
+    else
+        local base = fc or C.border
+        Border(w, h, Color(base.r, base.g, base.b, 60 + 120 * hl), hl > 0.5 and 2 or 1)
     end
 end
 
---;; ---------- frame ----------
-local function Ring(cx, cy, r, thick, frac, col)
-    if frac <= 0 then return end
+-- featured map: shorter tile in the bottom-right row
+local function PaintFeaturedTile(s, w, h)
+    local opt = s.opt
+    if not opt then return end
+    local out, winner, loser, disabled = TileState(opt)
+    local fe = FeaturedEntry(opt)
+    local fc = FeaturedColor(fe)
+    local mine = MV.myVote == opt
+    local hl = s.HoverLerp or 0
+    local dimmed = out or loser or disabled
+
+    surface.SetDrawColor(18, 18, 18, 240)
+    surface.DrawRect(0, 0, w, h)
+    local mat = Thumb(opt)
+    if mat then DrawCover(mat, 0, 0, w, h, dimmed and 60 or (150 + 60 * hl)) end
+    surface.SetMaterial(gradDown)
+    surface.SetDrawColor(0, 0, 0, 230)
+    surface.DrawTexturedRect(0, 0, w, h)
+
+    local pad = U(8)
+    -- labels sit at the bottom-left: map name, with the FEATURED line (or the end-of-vote tag) under it
+    local subY = h - pad - U(3)
+    draw.SimpleText(Fit(string.upper(MapTitle(opt)), "LAMENT_MV_Name", w * 0.62), "LAMENT_MV_Name", pad, subY - U(13), C.white, TEXT_ALIGN_LEFT, TEXT_ALIGN_BOTTOM)
+    local tag = winner and "NEXT MAP" or (out and "OUT") or nil
+    if tag then
+        draw.SimpleText(tag, "LAMENT_MV_Tiny", pad, subY, winner and C.white or (out and C.dim or C.accent), TEXT_ALIGN_LEFT, TEXT_ALIGN_BOTTOM)
+    else
+        local sub = "FEATURED" .. (fe and fe.sub and ("  /  " .. string.upper(fe.sub)) or "")
+        draw.SimpleText(Fit(sub, "LAMENT_MV_Tiny", w * 0.62), "LAMENT_MV_Tiny", pad, subY, fc, TEXT_ALIGN_LEFT, TEXT_ALIGN_BOTTOM)
+    end
+    draw.SimpleText(Pct(opt) .. "%", "LAMENT_MV_PctSm", w - pad, pad - U(2), C.white, TEXT_ALIGN_RIGHT, TEXT_ALIGN_TOP)
+
+    local by = h - pad - U(3) - (s.avSize or AV_SIZE()) / 2 - U(9)
+    if (s.extraVoters or 0) > 0 then
+        draw.SimpleText("+" .. s.extraVoters, "LAMENT_MV_Tag", w - pad, by + U(9), C.textIdle, TEXT_ALIGN_RIGHT, TEXT_ALIGN_CENTER)
+    end
+
+    local share = Pct(opt) / 100
+    s.shareLerp = Lerp(math.min(FrameTime() * 8, 1), s.shareLerp or 0, share)
+    if s.shareLerp > 0.002 then
+        surface.SetDrawColor(C.accent.r, C.accent.g, C.accent.b, 200)
+        surface.DrawRect(0, h - U(3), w * s.shareLerp, U(3))
+    end
+    if dimmed then
+        surface.SetDrawColor(0, 0, 0, 120)
+        surface.DrawRect(0, 0, w, h)
+    end
+    surface.SetDrawColor(fc.r, fc.g, fc.b, 230)
+    surface.DrawRect(0, 0, U(3), h)
+    if winner or mine then
+        Border(w, h, Color(255, 255, 255, 230), 2)
+    else
+        Border(w, h, Color(fc.r, fc.g, fc.b, 60 + 120 * hl), hl > 0.5 and 2 or 1)
+    end
+end
+
+-- small hand-drawn "refresh" arrow (fonts don't reliably have one)
+local function DrawRerollGlyph(cx, cy, r, col)
     draw.NoTexture()
     surface.SetDrawColor(col)
-    local seg = 60
-    local steps = seg * frac
-    local ri = r - thick
-    for i = 0, math.ceil(steps) - 1 do
-        local a1 = math.rad(-90 + i / seg * 360)
-        local a2 = math.rad(-90 + math.min(i + 1, steps) / seg * 360)
-        surface.DrawPoly({
-            {x = cx + math.cos(a1) * r,  y = cy + math.sin(a1) * r},
-            {x = cx + math.cos(a2) * r,  y = cy + math.sin(a2) * r},
-            {x = cx + math.cos(a2) * ri, y = cy + math.sin(a2) * ri},
-            {x = cx + math.cos(a1) * ri, y = cy + math.sin(a1) * ri},
-        })
+    local thick = math.max(2, math.floor(r * 0.22))
+    local steps = 18
+    for i = 0, steps - 1 do
+        local a1 = math.rad(40 + (i / steps) * 270)
+        local a2 = math.rad(40 + ((i + 1) / steps) * 270)
+        local o1x, o1y = cx + math.cos(a1) * r, cy + math.sin(a1) * r
+        local o2x, o2y = cx + math.cos(a2) * r, cy + math.sin(a2) * r
+        local i2x, i2y = cx + math.cos(a2) * (r - thick), cy + math.sin(a2) * (r - thick)
+        local i1x, i1y = cx + math.cos(a1) * (r - thick), cy + math.sin(a1) * (r - thick)
+        surface.DrawPoly({{x = o1x, y = o1y}, {x = o2x, y = o2y}, {x = i2x, y = i2y}, {x = i1x, y = i1y}})
     end
+    -- arrow head at the end of the arc
+    local ae = math.rad(40 + 270)
+    local mr = r - thick / 2
+    local hx, hy = cx + math.cos(ae) * mr, cy + math.sin(ae) * mr
+    local tx, ty = -math.sin(ae), math.cos(ae)      -- tangent (direction of travel)
+    local nx, ny = math.cos(ae), math.sin(ae)       -- outward
+    local hs = thick * 1.8
+    surface.DrawPoly({
+        {x = hx + tx * hs, y = hy + ty * hs},
+        {x = hx - nx * hs, y = hy - ny * hs},
+        {x = hx + nx * hs, y = hy + ny * hs},
+    })
 end
 
-local function PaintFrame(s, w, h)
+-- random / reroll / extend tile
+local function PaintOptionTile(s, w, h)
+    local opt = s.opt
+    local out, winner, loser, disabled = TileState(opt)
+    local mine = MV.myVote == opt
+    local hl = s.HoverLerp or 0
+    local dimmed = out or loser or disabled
+
+    draw.RoundedBox(3, 0, 0, w, h, hl > 0.5 and C.tileHover or C.tile)
+    if hl > 0.01 and not dimmed then
+        surface.SetDrawColor(C.accent.r, C.accent.g, C.accent.b, 210 * hl)
+        surface.DrawRect(0, 0, U(3), h)
+    end
+
+    local pad = U(10)
+    local label = string.upper(OptionLabel(opt))
     local d = MV.data
-    if not d then return end
-    local L = s.leftW
-
-    if hg and hg.DrawBlur then hg.DrawBlur(s, 4) end
-    surface.SetDrawColor(C.bg)
-    surface.DrawRect(0, 0, w, h)
-    surface.SetDrawColor(6, 6, 7, 245)
-    surface.DrawRect(0, 0, L, h)
-    surface.SetDrawColor(255, 255, 255, 18)
-    surface.DrawRect(L, 0, 1, h)
-    Outline(0, 0, w, h, Color(255, 255, 255, 22))
-
-    local pad = s.pad
-    local rx, rw = L + pad, w - L - pad * 2
-
-    -- header
-    local label, title
-    if MV.result then
-        label = "RESULT"
-        if MV.result.opt == "extend" then
-            title = "Staying on " .. PrettyName(d.current)
-        else
-            title = MapTitle(MV.result.map) .. " is next"
-        end
-    elseif d.phase == 2 then
-        label = "RUNOFF"
-        title = OptionLabel(d.runoff[1]) .. "  vs  " .. OptionLabel(d.runoff[2])
+    local sub
+    if disabled then
+        sub = opt == "extend" and "LIMIT REACHED" or (opt == "reroll" and "ALREADY REROLLED" or "UNAVAILABLE")
+    elseif opt == "extend" then
+        sub = "+" .. ((d and d.extendRounds) or 8) .. " ROUNDS"
+    elseif opt == "reroll" then
+        sub = "NEW SET OF MAPS"
     else
-        label = "NEXT MAP"
-        title = "Pick where we go next"
+        sub = "ANY MAP"
     end
-    draw.SimpleText(label, "ChudMV_Label", rx, pad + U(10), C.dim, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
-    draw.SimpleText(Fit(title, "ChudMV_Title", rw - U(110)), "ChudMV_Title", rx, pad + U(36), C.text, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
+    draw.SimpleText(label, "LAMENT_MV_Tiny", pad, U(7), dimmed and C.dim or C.white, TEXT_ALIGN_LEFT, TEXT_ALIGN_TOP)
+    draw.SimpleText(dimmed and sub or (Pct(opt) .. "%"), dimmed and "LAMENT_MV_Tiny" or "LAMENT_MV_PctSm", pad, U(20), dimmed and C.dim or C.text, TEXT_ALIGN_LEFT, TEXT_ALIGN_TOP)
 
-    local voted = TotalVotes()
-    local sub = voted .. "/" .. math.max(MV.players, voted) .. " voted  ·  "
-        .. (d.phase == 2 and "most votes wins" or ("click or press " .. (#FeaturedList() > 0 and "1-0" or "1-8") .. "  ·  50%+ wins, else top two face off"))
-    draw.SimpleText(Fit(sub, "ChudMV_Small", rw - U(110)), "ChudMV_Small", rx, pad + U(62), C.dim, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
-
-    -- countdown ring
-    local left = math.max(0, (d.endTime or 0) - CurTime())
-    local secs = MV.result and 0 or math.ceil(left)
-    local frac = MV.result and 0 or math.Clamp(left / math.max(d.duration or 1, 1), 0, 1)
-    local urgent = secs > 0 and secs <= 5
-    if secs ~= MV.lastSecs then
-        if urgent and MV.lastSecs then
-            MV.timerPop = {s = 1, sv = 7}
-            surface.PlaySound("buttons/blip1.wav")
-        end
-        MV.lastSecs = secs
-    end
-    MV.timerPop = MV.timerPop or {s = 1, sv = 0}
-    local tsc = Spring(MV.timerPop, 1, 320, 12)
-    local cr = U(34)
-    local cx, cy = w - pad - cr, pad + U(38)
-    Ring(cx, cy, cr, U(4), 1, Color(255, 255, 255, 18))
-    Ring(cx, cy, cr, U(4), frac, urgent and C.red or C.silver)
-    WithScale(s, cx, cy, tsc, function()
-        draw.SimpleText(tostring(secs), "ChudMV_Pct", cx, cy, urgent and C.red or C.text, TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
-    end)
-
-    -- FEATURED label above the featured rows
-    if s.featLabelY then
-        draw.SimpleText("FEATURED", "ChudMV_Tiny", rx, s.featLabelY, C.text, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
-        surface.SetFont("ChudMV_Tiny")
-        local lw = surface.GetTextSize("FEATURED")
-        draw.SimpleText("modes that only run on their own maps", "ChudMV_Tiny", rx + lw + U(10), s.featLabelY, C.dim, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
-        surface.SetDrawColor(255, 255, 255, 20)
-        surface.DrawRect(rx, s.featLabelY + U(10), rw, 1)
+    local glyphCol = dimmed and C.dim or C.white
+    if opt == "reroll" then
+        DrawRerollGlyph(w - pad - U(14), h / 2, U(11), glyphCol)
+    else
+        draw.SimpleText(opt == "extend" and "+" or "?", "LAMENT_MV_Glyph", w - pad - U(4), h / 2, glyphCol, TEXT_ALIGN_RIGHT, TEXT_ALIGN_CENTER)
     end
 
-    -- divider between maps and the extra options
-    local dy = s.dividerY
-    surface.SetDrawColor(255, 255, 255, 20)
-    surface.DrawRect(rx, dy, rw / 2 - U(20), 1)
-    surface.DrawRect(rx + rw / 2 + U(20), dy, rw / 2 - U(20), 1)
-    draw.SimpleText("OR", "ChudMV_Tiny", rx + rw / 2, dy, C.dim, TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
+    if dimmed then
+        surface.SetDrawColor(0, 0, 0, 90)
+        surface.DrawRect(0, 0, w, h)
+    end
+    if winner or mine then
+        Border(w, h, Color(255, 255, 255, 230), 2)
+    else
+        Border(w, h, Color(C.border.r, C.border.g, C.border.b, 45 + 100 * hl), 1)
+    end
 end
 
-local function SortRows(f)
-    local rows = f.mapRows
-    local order = {}
-    for _, r in ipairs(rows) do table.insert(order, r) end
-    table.sort(order, function(a, b)
-        local ao, bo = (a.curOpt and IsOut(a.curOpt)) and 1 or 0, (b.curOpt and IsOut(b.curOpt)) and 1 or 0
-        if ao ~= bo then return ao < bo end
-        local ac, bc = Count(a.curOpt), Count(b.curOpt)
-        if ac ~= bc then return ac > bc end
-        return a.slot < b.slot
-    end)
-    for i, r in ipairs(order) do
-        r.targetY = f.mapTop + (i - 1) * (f.mapRowH + f.rowGap)
-        r.rank = i
+local AV_MAX = 4
+
+local function SyncAvatars(s)
+    if (s.nextAvSync or 0) > CurTime() then return end
+    s.nextAvSync = CurTime() + 0.25
+    s.avatars = s.avatars or {}
+    local want = {}
+    for _, idx in ipairs(MV.voters[s.opt] or {}) do want[idx] = true end
+    for idx, av in pairs(s.avatars) do
+        if not want[idx] or not IsValid(av) then
+            if IsValid(av) then av:Remove() end
+            s.avatars[idx] = nil
+        end
     end
+    for idx in pairs(want) do
+        if not s.avatars[idx] then
+            local ply = Entity(idx)
+            if IsValid(ply) and ply:IsPlayer() then
+                local av = vgui.Create("AvatarImage", s)
+                av:SetMouseInputEnabled(false)
+                av:SetPlayer(ply, 32)
+                av.PaintOver = function(self, w, h)
+                    surface.SetDrawColor(0, 0, 0, 200)
+                    surface.DrawOutlinedRect(0, 0, w, h, 1)
+                end
+                s.avatars[idx] = av
+            end
+        end
+    end
+    s:InvalidateLayout()
+end
+
+-- avatars sit in a row at the bottom right of the tile
+local function LayoutAvatars(s, w, h)
+    if not s.avatars then return end
+    local size = s.avSize or AV_SIZE()
+    local gap = U(3)
+    local pad = U(8)
+    local list = {}
+    for idx, av in SortedPairs(s.avatars) do
+        if IsValid(av) then list[#list + 1] = av end
+    end
+    local maxShown = s.avMax or AV_MAX
+    s.extraVoters = math.max(0, #list - maxShown)
+    for i, av in ipairs(list) do
+        if i > maxShown then
+            av:SetVisible(false)
+        else
+            av:SetVisible(true)
+            av:SetSize(size, size)
+            av:SetPos(w - pad - i * size - (i - 1) * gap - (s.extraVoters > 0 and U(30) or 0), h - pad - size - U(3))
+        end
+    end
+end
+
+local function TileThink(s)
+    local hovered = s:IsHovered() and Votable(s.opt)
+    if hovered and not s.WasHovered then surface.PlaySound(SOUND_HOVER) end
+    s.WasHovered = hovered
+    s.HoverLerp = LerpFT(0.2, s.HoverLerp or 0, hovered and 1 or 0)
+    s.punch = Lerp(math.min(FrameTime() * 14, 1), s.punch or 1, 1)
+
+    -- lift on hover + squash on click
+    local scale = (s.punch or 1) * (1 + 0.03 * s.HoverLerp)
+    local bw, bh = s.baseW, s.baseH
+    if bw then
+        local nw, nh = math.floor(bw * scale), math.floor(bh * scale)
+        s:SetSize(nw, nh)
+        s:SetPos(s.baseX - (nw - bw) / 2, s.baseY - (nh - bh) / 2 - math.floor(U(4) * s.HoverLerp))
+    end
+end
+
+local function MakeTile(parent, slot, opt, painter, noAvatars)
+    local t = vgui.Create("DButton", parent)
+    t:SetText("")
+    t.slot = slot
+    t.opt = opt
+    t.noAvatars = noAvatars
+    t.PerformLayout = LayoutAvatars
+    t.Paint = function(s, w, h)
+        painter(s, w, h)
+        return true
+    end
+    t.Think = function(s)
+        TileThink(s)
+        if not s.noAvatars then SyncAvatars(s) end
+    end
+    t.DoClick = function(s)
+        if CastVote(s.opt) then Punch(s) end
+    end
+    MV.cards[slot] = t
+    return t
 end
 
 local function SetHidden(hidden)
@@ -1305,252 +597,148 @@ local function SetHidden(hidden)
     end
 end
 
--- Hover bulge for a card: springs its size around its resting rect.
+--;; ---------- frame ----------
 function zb.BuildMapVote()
     if IsValid(MV.frame) then MV.frame:Remove() end
     if not MV.data then return end
-
-    local nf = #FeaturedList()
-    local W = math.min(U(1200), ScrW() - U(40))
-    local H = math.min(U(740 + nf * 52), ScrH() - U(40))
-    local pad, gap = U(20), U(6)
-    local L = math.floor(W * 0.38)
+    local d = MV.data
 
     local f = vgui.Create("EditablePanel")
-    f:SetSize(W, H)
-    f:Center()
+    f:SetSize(ScrW(), ScrH())
+    f:SetPos(0, 0)
     f:MakePopup()
     f:SetKeyboardInputEnabled(false)
-    f.pad, f.leftW = pad, L
-    f.Paint = PaintFrame
-    f.PaintOver = function() DrawParticles() end
+    f:SetAlpha(0)
+    f:AlphaTo(255, 0.25, 0)
+    f.OpenTime = CurTime()
     MV.frame = f
     MV.cards = {}
-    MV.spotOpt, MV.spotPrev = nil, nil
-    table.Empty(particles)
 
-    f.baseX, f.baseY = f:GetPos()
-    f.openT = CurTime()
-    f:SetAlpha(0)
-    f:AlphaTo(255, 0.2)
-    f.Think = function(s)
-        SortRows(s)
-
-        -- only take the keyboard while the review box is in use
-        local entry = MV.reviewEntry
-        local wantKb = IsValid(entry) and (entry:HasFocus() or entry:IsHovered())
-        if wantKb ~= s.kbOn then
-            s.kbOn = wantKb
-            s:SetKeyboardInputEnabled(wantKb)
-        end
-
-        local t = math.Clamp((CurTime() - s.openT) / 0.35, 0, 1)
-        local x, y = s.baseX, s.baseY + U(40) * (1 - t) ^ 3
-        local sh = MV.shake
-        if sh then
-            local k = (CurTime() - sh.t) / sh.dur
-            if k >= 1 then
-                MV.shake = nil
-            else
-                local m = sh.mag * (1 - k)
-                x, y = x + math.Rand(-m, m), y + math.Rand(-m, m)
-            end
-        end
-        s:SetPos(x, y)
-    end
-
-    -- left: selected map + its reviews
-    local spot = vgui.Create("DPanel", f)
-    spot:SetPos(pad, pad)
-    spot:SetSize(L - pad * 2, H - pad * 2)
-    spot.Paint = PaintSpotlight
-    spot.OnMouseWheeled = function(_, delta)
-        MV.reviewScrollTarget = (MV.reviewScrollTarget or 0) - delta * U(60)
-        return true
-    end
-
-    -- right: header, board, rate box
-    local rx, rw = L + pad, W - L - pad * 2
-
-    local cr = U(34)
-
-    local rateH = U(196)
-    local rateY = H - pad - rateH
-    local top = pad + U(90)
-    local featHead = nf > 0 and U(24) or 0
-    local avail = rateY - U(14) - top - U(26) - featHead
-    local mapRowH = math.floor(math.min(U(52), (avail - gap * (7 + nf)) / (7.4 + nf)))
-    local optRowH = math.floor(mapRowH * 0.8)
-    local featTop = top + featHead
-    local mapTop = featTop + nf * (mapRowH + gap) + (nf > 0 and U(6) or 0)
-    f.featLabelY = nf > 0 and (top + U(8)) or nil
-    f.mapTop, f.mapRowH, f.rowGap = mapTop, mapRowH, gap
-    f.mapRows = {}
-
-    local function MakeRow(slot, y, h, delay, fixed)
-        local r = vgui.Create("DButton", f)
-        r:SetText("")
-        r:SetSize(rw, h)
-        r.baseX, r.targetY, r.curY = rx, y, y
-        r:SetPos(rx, y)
-        r.slot, r.fixedOpt = slot, fixed
-        r.avatarSize = U(18)
-        r.maxAvatars = 4
-        r.avatarX = rw - U(130) - r.maxAvatars * (r.avatarSize + U(6))
-        r.avatarY = math.floor(h / 2 - r.avatarSize / 2)
-        r.Paint = PaintRow
-        r.Think = RowThink
-        r.DoClick = function(s)
-            MV.focus = s.curOpt
-            if CastVote(s.curOpt) then PunchCard(s, s:CursorPos()) end
-        end
-        r:SetAlpha(0)
-        r:AlphaTo(255, 0.2, delay)
-        MV.cards[slot] = r
-        return r
-    end
-
-    for i = 1, nf do
-        local r = MakeRow(8 + i, featTop + (i - 1) * (mapRowH + gap), mapRowH, 0.03 * i)
-        r.featured = true
-    end
+    -- regular maps along the row (keys 1-5)
+    local tiles = {}
     for i = 1, 5 do
-        table.insert(f.mapRows, MakeRow(i, mapTop + (i - 1) * (mapRowH + gap), mapRowH, 0.05 * i))
+        local m = d.maps and d.maps[i]
+        if m then tiles[#tiles + 1] = {slot = i, opt = m} end
     end
-    f.dividerY = mapTop + 5 * (mapRowH + gap) + U(10)
-    local optTop = f.dividerY + U(14)
-    for i, opt in ipairs({"extend", "reroll", "random"}) do
-        MakeRow(OPTION_SLOT[opt], optTop + (i - 1) * (optRowH + gap), optRowH, 0.3 + 0.05 * i, opt)
+    -- featured maps go bottom right (keys 9 / 0)
+    local featured = {}
+    for i, fe in ipairs(FeaturedList()) do
+        if i > 2 then break end
+        featured[#featured + 1] = {slot = 8 + i, opt = fe.map}
     end
 
-    -- rate + review box
-    local box = vgui.Create("DPanel", f)
-    box:SetPos(rx, rateY)
-    box:SetSize(rw, rateH)
-    box.scoreW = U(80)
-    box.Paint = PaintRateBox
+    local n = math.max(#tiles, 1)
+    local gap = U(12)
+    local maxRowW = ScrW() - U(160)
+    local tileW = math.min(U(200), math.floor((maxRowW - gap * (n - 1)) / n))
+    local tileH = tileW
+    local rowW = tileW * n + gap * (n - 1)
+    local featH = math.floor(tileW * 0.42)
+    -- bottom row (3 options + featured) shares the row width; never wider than a map tile
+    local bottomCount = 3 + #featured
+    local bottomW = math.min(tileW, math.floor((rowW - gap * (bottomCount - 1)) / bottomCount))
+    local featW = bottomW
+    local optW = bottomW
+    local optH = math.min(U(58), featH)
+    local headerH = U(70)
+    -- bottom row: random / reroll / extend at the far right; the featured map(s) fill the rest of the row on the left (top-aligned)
+    -- featured tiles are the same height as the option tiles next to them
+    featH = optH
+    local bottomH = optH
+    local blockH = headerH + U(16) + tileH + U(16) + bottomH
+    local x0 = math.floor((ScrW() - rowW) / 2)
+    local y0 = math.floor((ScrH() - blockH) / 2) - U(10)
 
-    local slider = vgui.Create("DPanel", box)
-    slider:SetPos(U(4), U(38))
-    slider:SetSize(rw - box.scoreW - U(28), U(36))
-    slider.trackPad = U(14)
-    slider.Paint = PaintSlider
-    slider.Think = SliderThink
-    slider.OnMousePressed = SliderPressed
-    slider.OnMouseReleased = SliderReleased
-    MV.slider = slider
+    f.x0, f.y0, f.rowW, f.headerH, f.blockH = x0, y0, rowW, headerH, blockH
 
-    local postW = U(96)
-    local entry = vgui.Create("DTextEntry", box)
-    entry:SetPos(U(14), U(118))
-    entry:SetSize(rw - U(28) - postW - U(8), U(32))
-    entry:SetFont("ChudMV_Small")
-    entry:SetPlaceholderText("Write a review of " .. PrettyName(MV.data.current) .. "...")
-    entry:SetPlaceholderColor(Color(120, 120, 126))
-    entry:SetTextColor(C.text)
-    entry:SetCursorColor(C.text)
-    entry:SetHighlightColor(Color(200, 30, 36, 120))
-    entry:SetDrawLanguageID(false)
-    entry:SetUpdateOnType(true)
-    entry:SetValue(MV.draft or MV.rating.myText or "")
-    entry.Paint = function(s, w, h)
-        surface.SetDrawColor(10, 10, 11, 240)
-        surface.DrawRect(0, 0, w, h)
-        Outline(0, 0, w, h, s:HasFocus() and C.silver or Color(255, 255, 255, s:IsHovered() and 60 or 30))
-        s:DrawTextEntryText(s:GetTextColor(), s:GetHighlightColor(), s:GetCursorColor())
-        if s:GetValue() == "" and not s:HasFocus() then
-            draw.SimpleText(s:GetPlaceholderText(), "ChudMV_Small", U(5), h / 2, Color(120, 120, 126), TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
+    for i, t in ipairs(tiles) do
+        local tile = MakeTile(f, t.slot, t.opt, PaintMapTile)
+        tile.baseX = x0 + (i - 1) * (tileW + gap)
+        tile.baseY = y0 + headerH + U(16)
+        tile.baseW, tile.baseH = tileW, tileH
+        tile:SetPos(tile.baseX, tile.baseY)
+        tile:SetSize(tileW, tileH)
+    end
+
+    local opts = {"random", "reroll", "extend"}
+    for i, opt in ipairs(opts) do
+        local tile = MakeTile(f, OPTION_SLOT[opt], opt, PaintOptionTile, true)
+        tile.baseX = x0 + rowW - (#opts - i + 1) * optW - (#opts - i) * gap
+        tile.baseY = y0 + headerH + U(16) + tileH + U(16)
+        tile.baseW, tile.baseH = optW, optH
+        tile:SetPos(tile.baseX, tile.baseY)
+        tile:SetSize(optW, optH)
+    end
+
+    for i, t in ipairs(featured) do
+        local tile = MakeTile(f, t.slot, t.opt, PaintFeaturedTile)
+        tile.avMax = 4
+        tile.avSize = U(14)
+        -- stretch across everything left of the options, starting at the frame's left edge
+        local rightEdge = x0 + rowW - #opts * optW - #opts * gap
+        featW = math.floor((rightEdge - x0 - gap * (#featured - 1)) / #featured)
+        tile.baseX = x0 + (i - 1) * (featW + gap)
+        if i == #featured then featW = rightEdge - tile.baseX end
+        tile.baseY = y0 + headerH + U(16) + tileH + U(16)
+        tile.baseW, tile.baseH = featW, featH
+        tile:SetPos(tile.baseX, tile.baseY)
+        tile:SetSize(featW, featH)
+    end
+
+    f.Paint = function(s, w, h)
+        local dd = MV.data
+        if not dd then return end
+        local x, y = s.x0, s.y0
+
+        -- framed box around the vote
+        local bp = U(24)
+        local bxx, byy, bww, bhh = x - bp, y - bp, s.rowW + bp * 2, s.blockH + bp * 2
+        draw.RoundedBox(4, bxx, byy, bww, bhh, Color(14, 14, 14, 215))
+        surface.SetDrawColor(C.border.r, C.border.g, C.border.b, 60)
+        surface.DrawOutlinedRect(bxx, byy, bww, bhh, 1)
+
+        -- title
+        draw.SimpleText("MAPVOTE", "LAMENT_MV_Title", x, y + U(4), C.white, TEXT_ALIGN_LEFT, TEXT_ALIGN_TOP)
+        surface.SetFont("LAMENT_MV_Title")
+        local tw = surface.GetTextSize("MAPVOTE")
+
+        -- timer + countdown bar
+        local left = MV.result and 0 or math.max(0, (dd.endTime or 0) - CurTime())
+        local frac = MV.result and 0 or math.Clamp(left / math.max(dd.duration or 1, 1), 0, 1)
+        local mins = math.floor(left / 60)
+        local secs = math.floor(left % 60)
+        local cs = math.floor((left * 100) % 100)
+        local bx = x + tw + U(18)
+        local bw = s.rowW - (tw + U(18))
+        draw.SimpleText(string.format("%02d:%02d:%02d", mins, secs, cs), "LAMENT_MV_Timer", bx, y + U(10), left <= 5 and not MV.result and C.red or C.textIdle, TEXT_ALIGN_LEFT, TEXT_ALIGN_TOP)
+        local barY = y + U(32)
+        local barH = U(12)
+        surface.SetDrawColor(255, 255, 255, 30)
+        surface.DrawRect(bx, barY, bw, barH)
+        surface.SetDrawColor(C.white.r, C.white.g, C.white.b, 235)
+        surface.DrawRect(bx, barY, bw * frac, barH)
+
+        -- status line
+        local status
+        if MV.result then
+            status = MV.result.opt == "extend" and ("STAYING ON " .. string.upper(PrettyName(dd.current)))
+                or (string.upper(MapTitle(MV.result.map)) .. " IS NEXT")
+        elseif dd.phase == 2 and dd.runoff then
+            status = "RUNOFF  /  " .. string.upper(OptionLabel(dd.runoff[1])) .. "  VS  " .. string.upper(OptionLabel(dd.runoff[2])) .. "  /  MOST VOTES WINS"
+        else
+            local voted = TotalVotes()
+            status = voted .. "/" .. math.max(MV.players, voted) .. " VOTED  /  CLICK OR PRESS " .. (#FeaturedList() > 0 and "1-0" or "1-8") .. "  /  50%+ WINS, ELSE TOP TWO FACE OFF"
         end
-    end
-    entry.AllowInput = function(s, ch)
-        return (utf8.len(s:GetValue() or "") or 0) >= (MV.data.reviewMax or 140)
-    end
-    entry.OnValueChange = function(s, val) MV.draft = val end
-    entry.OnEnter = function() TryPostReview() end
-    MV.reviewEntry = entry
+        draw.SimpleText(Fit(status, "LAMENT_MV_Small", bw), "LAMENT_MV_Small", bx, barY + barH + U(14), C.dim, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
 
-    local post = vgui.Create("DButton", box)
-    post:SetText("")
-    post:SetPos(rw - U(14) - postW, U(118))
-    post:SetSize(postW, U(32))
-    post.Paint = function(s, w, h)
-        local can = MV.rating.mine > 0 and ReviewChanged()
-        s:SetCursor(can and "hand" or "arrow")
-        s.hf = Lerp(FrameTime() * 12, s.hf or 0, (can and s:IsHovered()) and 1 or 0)
-        s.pop = s.pop or {s = 1, sv = 0}
-        local sc = Spring(s.pop, 1 + 0.06 * s.hf, 320, 13)
-        WithScale(s, w / 2, h / 2, sc, function()
-            local g = can and (40 + 30 * s.hf) or 22
-            surface.SetDrawColor(g, g, g + 4, 240)
-            surface.DrawRect(0, 0, w, h)
-            Outline(0, 0, w, h, can and C.silver or Color(70, 70, 76))
-            draw.SimpleText("Post", "ChudMV_Name", w / 2, h / 2, can and C.text or C.dim, TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
-        end)
-        return true
-    end
-    post.DoClick = function() TryPostReview() end
-    MV.postBtn = post
+        -- urgency blip in the last seconds
+        local whole = math.ceil(left)
+        if whole ~= s.lastWhole then
+            if whole > 0 and whole <= 5 and s.lastWhole and not MV.result then surface.PlaySound("buttons/blip1.wav") end
+            s.lastWhole = whole
+        end
 
-    -- tag chips
-    local chipX = U(14)
-    for _, tag in ipairs(MV.data.tagList or {}) do
-        if (MV.data.lockedTags or {})[tag] then continue end
-        local label = "#" .. tag
-        surface.SetFont("ChudMV_Tiny")
-        local cw = surface.GetTextSize(label) + U(20)
-        if chipX + cw > rw - U(14) then break end
-        local chip = vgui.Create("DButton", box)
-        chip:SetText("")
-        chip:SetPos(chipX, U(84))
-        chip:SetSize(cw, U(24))
-        chipX = chipX + cw + U(6)
-        chip.Paint = function(s, w, h)
-            local on = MV.tagSel and MV.tagSel[tag]
-            s.spr = s.spr or {s = 1, sv = 0}
-            local sc = Spring(s.spr, s:IsHovered() and 1.1 or 1, 340, 13)
-            local ox = 0
-            if s.denyAt and CurTime() - s.denyAt < 0.3 then
-                ox = math.sin((CurTime() - s.denyAt) * 60) * U(3) * (1 - (CurTime() - s.denyAt) / 0.3)
-            end
-            local old = DisableClipping(true)
-            WithScale(s, w / 2, h / 2, sc, function()
-                if on then
-                    surface.SetDrawColor(C.silver)
-                    surface.DrawRect(ox, 0, w, h)
-                else
-                    surface.SetDrawColor(18, 18, 20, 240)
-                    surface.DrawRect(ox, 0, w, h)
-                    Outline(ox, 0, w, h, Color(255, 255, 255, s:IsHovered() and 90 or 35))
-                end
-                draw.SimpleText(label, "ChudMV_Tiny", w / 2 + ox, h / 2, on and C.badge or C.text, TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
-            end)
-            DisableClipping(old)
-            return true
-        end
-        chip.OnCursorEntered = function(s)
-            s.spr = s.spr or {s = 1, sv = 0}
-            s.spr.sv = s.spr.sv + 4
-        end
-        chip.DoClick = function(s)
-            MV.tagSel = MV.tagSel or {}
-            s.spr = s.spr or {s = 1, sv = 0}
-            if MV.tagSel[tag] then
-                MV.tagSel[tag] = nil
-                s.spr.sv = s.spr.sv - 6
-                surface.PlaySound("garrysmod/ui_hover.wav")
-                return
-            end
-            if table.Count(MV.tagSel) >= (MV.data.maxTags or 3) then
-                s.denyAt = CurTime()
-                surface.PlaySound("buttons/button10.wav")
-                return
-            end
-            MV.tagSel[tag] = true
-            s.spr.sv = s.spr.sv + 10
-            local fx, fy = ToFrame(s, s:GetWide() / 2, s:GetTall() / 2)
-            Emit(fx, fy, 8, {speed = {40, 180}, up = 80, gravity = 500, life = {0.3, 0.6}, size = {U(1), U(3)}, col = SPARK_COLS})
-            surface.PlaySound("garrysmod/ui_click.wav")
-        end
+        draw.SimpleText("F3  HIDE", "LAMENT_MV_Tiny", w - U(20), h - U(20), C.dim, TEXT_ALIGN_RIGHT, TEXT_ALIGN_BOTTOM)
     end
 
     SetHidden(MV.hidden)
@@ -1568,7 +756,7 @@ local function CloseMenu()
     MV.hidden = false
 end
 
---;; ---------- input: F3 toggles, 1-8 vote ----------
+--;; ---------- input: F3 toggles, number keys vote ----------
 local chatOpen = false
 hook.Add("StartChat", "ChudMV_Chat", function() chatOpen = true end)
 hook.Add("FinishChat", "ChudMV_Chat", function() chatOpen = false end)
@@ -1598,7 +786,7 @@ hook.Add("Think", "ChudMV_Keys", function()
 
     if MV.hidden or not IsValid(MV.frame) then return end
     for i = 1, 10 do
-        if nums[i] and CastVote(SlotOption(i)) then PunchCard(MV.cards and MV.cards[i]) end
+        if nums[i] and CastVote(SlotOption(i)) then Punch(MV.cards[i]) end
     end
 end)
 
@@ -1620,22 +808,13 @@ net.Receive("ZB_RockTheVote_start", function()
     MV.data = d
     MV.result = nil
     MV.myVote = d.myVote
-    local cur = d.ratings and d.ratings[d.current]
-    MV.rating = {avg = cur and cur[1] or 0, count = cur and cur[2] or 0, mine = d.myRating or 0, rated = d.rated and true or false, myText = d.myReview or ""}
-    d.reviews = d.reviews or {}
-    MV.rating.myTags = d.myTags or {}
-    d.tagCounts = d.tagCounts or {}
-    if not wasPhase then
-        MV.draft, MV.crack, MV.focus = nil, nil, nil
-        MV.tagSel = SetFromList(MV.rating.myTags)
-    end
 
     MV.hidden = false
     zb.BuildMapVote()
     system.FlashWindow()
 
     if d.phase == 2 then
-        MapVoteChat("No map got 50%+. Head to head: ", C.silver, OptionLabel(d.runoff[1]), color_white, " vs ", C.silver, OptionLabel(d.runoff[2]))
+        MapVoteChat("No map got 50%+. Head to head: ", C.accent, OptionLabel(d.runoff[1]), color_white, " vs ", C.accent, OptionLabel(d.runoff[2]))
         surface.PlaySound("buttons/blip1.wav")
     elseif wasPhase then
         MapVoteChat("Rerolled! Vote for one of the new maps. (press [F3] if the vote is hidden)")
@@ -1658,36 +837,17 @@ net.Receive("ZB_RockTheVote_end", function()
     surface.PlaySound("buttons/blip1.wav")
 
     if opt == "extend" then
-        MapVoteChat("Staying on ", C.silver, PrettyName(MV.data.current), color_white, " for " .. (MV.data.extendRounds or 8) .. " more rounds.")
+        MapVoteChat("Staying on ", C.accent, PrettyName(MV.data.current), color_white, " for " .. (MV.data.extendRounds or 8) .. " more rounds.")
         timer.Create("ChudMV_Close", 4, 1, CloseMenu)
     elseif opt == "random" then
-        MapVoteChat("Random map won. Next map: ", C.silver, PrettyName(map))
+        MapVoteChat("Random map won. Next map: ", C.accent, PrettyName(map))
     else
-        MapVoteChat("Next map: ", C.silver, MapTitle(map))
+        MapVoteChat("Next map: ", C.accent, MapTitle(map))
     end
 end)
 
-net.Receive("ZB_MapVote_Rating", function()
-    MV.rating.avg = math.Round(net.ReadFloat(), 1)
-    MV.rating.count = net.ReadUInt(16)
-    MV.rating.mine = net.ReadUInt(4)
-    local rated = net.ReadBool()
-    if rated and not MV.rating.rated then MV.karmaPop = CurTime() end
-    MV.rating.rated = rated
-    MV.rating.myText = net.ReadString()
-    local reviews = net.ReadTable()
-    MV.rating.myTags = net.ReadTable() or {}
-    local tagCounts = net.ReadTable() or {}
-    if MV.data then
-        local cur = MV.data.current
-        MV.data.reviews = MV.data.reviews or {}
-        MV.data.reviews[cur] = reviews
-        MV.data.tagCounts = MV.data.tagCounts or {}
-        MV.data.tagCounts[cur] = tagCounts
-        MV.data.ratings = MV.data.ratings or {}
-        MV.data.ratings[cur] = {MV.rating.avg, MV.rating.count}
-    end
-end)
+-- map rating was removed from the vote menu; the server may still send this, so swallow it
+net.Receive("ZB_MapVote_Rating", function() end)
 
 net.Receive("RTVMenu", ShowMenu)
 

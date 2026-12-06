@@ -1,494 +1,661 @@
 if CLIENT then
-    local isMenuOpen = nil
+    -- ============================================================
+    -- Admin panel / game mode queue / player stats
+    -- Same look as the ESC menu pages: blurred black & white game behind, top bar with a
+    -- typed-in title and RETURN, rounded grey cards with a light strip on the left when lit.
+    -- Network messages are unchanged.
+    -- ============================================================
     zb.availableModes = zb.availableModes or {}
-    local availableModes = zb.availableModes
-    
     zb.RoundList = zb.RoundList or {}
     zb.nextround = zb.nextround or nil
-    local queuePanelInstance = nil 
+
+    local queueView = nil       -- the open queue list (refreshed when the server sends the list)
+    local statsPage = nil
+    local currentPage = nil
     local selectedModes = {}
 
     net.Receive("ZB_SendModesInfo", function()
         zb.availableModes = net.ReadTable()
     end)
-    
+
     net.Receive("ZB_SendRoundList", function()
         zb.RoundList = net.ReadTable()
         zb.nextround = net.ReadString()
         table.insert(zb.RoundList, 1, zb.nextround)
         zb.nextround = nil
-        if IsValid(queuePanelInstance) then
-            queuePanelInstance:QueueUpdate()
+        if IsValid(queueView) then
+            queueView:QueueUpdate()
         end
     end)
-    
+
     net.Receive("ZB_NotifyRoundListChange", function()
         local playerName = net.ReadString()
-        
+
         chat.AddText(Color(180, 180, 255), playerName, Color(255, 255, 255), " has modified the game mode queue")
-        
+
         net.Start("ZB_RequestRoundList")
         net.SendToServer()
     end)
 
-    local function StyleElement(element, bgColor)
-        bgColor = bgColor or Color(40, 40, 40, 200)
-        
-        element.Paint = function(self, w, h)
-            draw.RoundedBox(6, 0, 0, w, h, bgColor)
-            
-            if self:IsHovered() and self.Selectable then
-                draw.RoundedBox(6, 1, 1, w-2, h-2, Color(60, 60, 60, 100))
-                surface.SetDrawColor(255, 165, 0, 150)
-                surface.DrawOutlinedRect(1, 1, w-2, h-2, 1)
-            end
-            
-            if self.Selected then
-                surface.SetDrawColor(0, 255, 0, 150)
-                surface.DrawOutlinedRect(0, 0, w, h, 2)
-            end
+    -- ---------- look ----------
+    local ADM = {
+        bar      = Color(28, 28, 28, 180),
+        panel    = Color(28, 28, 28, 180),
+        border   = Color(180, 180, 180),
+        btn      = Color(31, 31, 31, 205),
+        btnHover = Color(48, 48, 48, 235),
+        accent   = Color(225, 225, 225),
+        white    = Color(240, 240, 240),
+        text     = Color(220, 220, 220),
+        textIdle = Color(188, 188, 188),
+        textDim  = Color(140, 140, 140),
+        label    = Color(132, 132, 132),
+        danger   = Color(205, 70, 70),
+        good     = Color(110, 200, 95),
+        warn     = Color(232, 160, 60),
+    }
+    local SOUND_HOVER = "ui/rem_hover.wav"
+    local SOUND_SELECT = "ui/rem_select.wav"
+
+    local function AU(n)
+        return math.floor(n * math.min(ScrW(), ScrH()) / 1000)
+    end
+
+    local function CreateAdminFonts()
+        local scale = math.min(ScrW(), ScrH()) / 1000
+        local mono = "IBM Plex Mono"
+        surface.CreateFont("ZB_Adm_Title", { font = mono, size = math.max(18, math.floor(38 * scale)), weight = 400, antialias = true })
+        surface.CreateFont("ZB_Adm_Big", { font = mono, size = math.max(16, math.floor(30 * scale)), weight = 400, antialias = true })
+        surface.CreateFont("ZB_Adm_Button", { font = mono, size = math.max(14, math.floor(21 * scale)), weight = 400, antialias = true })
+        surface.CreateFont("ZB_Adm_Row", { font = mono, size = math.max(13, math.floor(19 * scale)), weight = 400, antialias = true })
+        surface.CreateFont("ZB_Adm_Small", { font = mono, size = math.max(11, math.floor(15 * scale)), weight = 400, antialias = true })
+        surface.CreateFont("ZB_Adm_Tiny", { font = mono, size = math.max(10, math.floor(13 * scale)), weight = 400, antialias = true })
+    end
+    hook.Add("OnScreenSizeChanged", "ZB_Admin_Fonts", CreateAdminFonts)
+    CreateAdminFonts()
+
+    local function Reveal(text, openTime)
+        local chars = math.Clamp(math.floor((CurTime() - (openTime or 0)) * 22), 0, #text)
+        return text:sub(1, chars) .. string.rep("#", #text - chars)
+    end
+
+    -- card like the menu buttons
+    local function Box(w, h, hl, active, accentCol)
+        local lit = math.max(hl or 0, active and 1 or 0)
+        draw.RoundedBox(3, 0, 0, w, h, lit > 0.5 and ADM.btnHover or ADM.btn)
+        local a = accentCol or ADM.accent
+        surface.SetDrawColor(accentCol and a.r or ADM.border.r, accentCol and a.g or ADM.border.g, accentCol and a.b or ADM.border.b, 45 + 100 * lit)
+        surface.DrawOutlinedRect(0, 0, w, h, 1)
+        if lit > 0.01 then
+            surface.SetDrawColor(a.r, a.g, a.b, 210 * lit)
+            surface.DrawRect(0, 0, AU(3), h)
         end
     end
-    
-    local function CreateModeItem(parent, mode, queue, index)
-        local modePanel = vgui.Create("DPanel", parent)
-        modePanel:SetTall(40)
-        modePanel:Dock(TOP)
-        modePanel:DockMargin(5, 2, 5, 2)
-        modePanel.Mode = mode
-        modePanel.Index = index 
-        modePanel.Selectable = true
-        modePanel.Selected = selectedModes[mode.key] or false
-        
-        StyleElement(modePanel, Color(50, 50, 50, 200))
-        
-        local title = vgui.Create("DLabel", modePanel)
-        title:SetFont("DermaDefaultBold")
-        title:SetText(mode.name)
-        title:SetTextColor(Color(255, 255, 255))
-        title:Dock(LEFT)
-        title:DockMargin(10, 0, 0, 0)
-        title:SizeToContents()
-        
-        if queue then
-            local posLabel = vgui.Create("DLabel", modePanel)
-            posLabel:SetFont("DermaDefault")
-            posLabel:SetText("#" .. index)
-            posLabel:SetTextColor(Color(180, 180, 180))
-            posLabel:Dock(LEFT)
-            posLabel:DockMargin(5, 0, 0, 0)
-            posLabel:SizeToContents()
-            
-            local upBtn = vgui.Create("DButton", modePanel)
-            upBtn:SetSize(24, 24)
-            upBtn:Dock(RIGHT)
-            upBtn:DockMargin(2, 8, 5, 8)
-            upBtn:SetText("▲")
-            upBtn.DoClick = function()
-                if index > 1 then
-					local item = table.remove(zb.RoundList, index)
-					table.insert(zb.RoundList, index - 1, item)
-					queue:QueueUpdate()
-					
-					net.Start("ZB_UpdateRoundList")
-						net.WriteTable(zb.RoundList)
-						net.WriteBool(false) 
-					net.SendToServer()
-                end
-            end
-            
-            local downBtn = vgui.Create("DButton", modePanel)
-            downBtn:SetSize(24, 24)
-            downBtn:Dock(RIGHT)
-            downBtn:DockMargin(2, 8, 2, 8)
-            downBtn:SetText("▼")
-            downBtn.DoClick = function()
-                if index < #zb.RoundList then
-					local item = table.remove(zb.RoundList, index)
-					table.insert(zb.RoundList, index + 1, item)
-					queue:QueueUpdate()
-					
-					net.Start("ZB_UpdateRoundList")
-						net.WriteTable(zb.RoundList)
-						net.WriteBool(false)
-					net.SendToServer()
-                end
-            end
-            
-            local removeBtn = vgui.Create("DButton", modePanel)
-            removeBtn:SetSize(24, 24)
-            removeBtn:Dock(RIGHT)
-            removeBtn:DockMargin(2, 8, 2, 8)
-            removeBtn:SetText("✕")
-			removeBtn.DoClick = function()
-				table.remove(zb.RoundList, index)
-				queue:QueueUpdate()
 
-				net.Start("ZB_UpdateRoundList")
-					net.WriteTable(zb.RoundList)
-					net.WriteBool(false)
-				net.SendToServer()
-			end
-        else
+    local function PanelPaint(_, w, h)
+        draw.RoundedBox(3, 0, 0, w, h, ADM.panel)
+        surface.SetDrawColor(ADM.border.r, ADM.border.g, ADM.border.b, 50)
+        surface.DrawOutlinedRect(0, 0, w, h, 1)
+    end
 
-            modePanel.OnMousePressed = function()
-                modePanel.Selected = not modePanel.Selected
-                selectedModes[mode.key] = modePanel.Selected
-                
-                if modePanel.Selected then
-                    surface.PlaySound("buttons/button9.wav")
+    local function SectionLine(title, x, y, w)
+        surface.SetFont("ZB_Adm_Small")
+        draw.SimpleText(title, "ZB_Adm_Small", x, y, ADM.label, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
+        local tw = surface.GetTextSize(title)
+        surface.SetDrawColor(255, 255, 255, 24)
+        surface.DrawLine(x + tw + AU(8), math.floor(y), x + w, math.floor(y))
+    end
+
+    -- menu-style button. opts: font, danger, alignLeft, isActive(fn), noReveal
+    local function Button(parent, label, onClick, opts)
+        opts = opts or {}
+        local btn = vgui.Create("DButton", parent)
+        btn:SetText("")
+        btn.HoverLerp = 0
+        btn.OpenTime = CurTime()
+        btn.Label = label
+        function btn:Think()
+            local hovered = self:IsHovered() and self:IsEnabled()
+            if hovered and not self.WasHovered then surface.PlaySound(SOUND_HOVER) end
+            self.WasHovered = hovered
+            self.HoverLerp = LerpFT(0.2, self.HoverLerp or 0, hovered and 1 or 0)
+        end
+        function btn:Paint(w, h)
+            local active = opts.isActive and opts.isActive() or false
+            Box(w, h, self.HoverLerp, active, opts.danger and ADM.danger or nil)
+            local text = isfunction(self.Label) and self.Label() or self.Label
+            if not opts.noReveal then text = Reveal(text, self.OpenTime) end
+            local lit = self:IsHovered() or active
+            local col = opts.danger and ADM.danger or (lit and ADM.text or ADM.textIdle)
+            if not self:IsEnabled() then col = ADM.textDim end
+            local font = opts.font or "ZB_Adm_Button"
+            if opts.alignLeft then
+                draw.SimpleText(text, font, AU(16), h / 2, col, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
+            else
+                draw.SimpleText(text, font, w / 2, h / 2, col, TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
+            end
+            return true
+        end
+        function btn:DoClick()
+            surface.PlaySound(SOUND_SELECT)
+            if onClick then onClick(self) end
+        end
+        return btn
+    end
+
+    local function StyleScroll(scroll)
+        local sbar = scroll:GetVBar()
+        sbar:SetWide(AU(4))
+        sbar:SetHideButtons(true)
+        function sbar:Paint(w, h)
+            surface.SetDrawColor(0, 0, 0, 80)
+            surface.DrawRect(0, 0, w, h)
+        end
+        function sbar.btnGrip:Paint(w, h)
+            surface.SetDrawColor(ADM.accent.r, ADM.accent.g, ADM.accent.b, self:IsHovered() and 200 or 90)
+            surface.DrawRect(0, 0, w, h)
+        end
+    end
+
+    local function StyleEntry(entry, placeholder)
+        entry:SetFont("ZB_Adm_Row")
+        entry:SetPaintBackground(false)
+        entry.Placeholder = placeholder
+        entry.Paint = function(self, w, h)
+            Box(w, h, self:HasFocus() and 1 or (self:IsHovered() and 0.4 or 0))
+            if self:GetText() == "" and not self:HasFocus() and self.Placeholder then
+                draw.SimpleText(self.Placeholder, "ZB_Adm_Row", AU(12), h / 2, ADM.textDim, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
+            end
+            self:DrawTextEntryText(ADM.text, Color(120, 120, 120), ADM.accent)
+        end
+        entry:SetTextInset(AU(12), 0)
+    end
+
+    -- small on/off switch
+    local function Toggle(parent, getOn, onToggle)
+        local t = vgui.Create("DButton", parent)
+        t:SetText("")
+        t.Lerp = getOn() and 1 or 0
+        function t:Paint(w, h)
+            local on = getOn()
+            self.Lerp = LerpFT(0.25, self.Lerp, on and 1 or 0)
+            draw.RoundedBox(h / 2, 0, 0, w, h, Color(18, 18, 18, 230))
+            surface.SetDrawColor(ADM.border.r, ADM.border.g, ADM.border.b, self:IsHovered() and 140 or 60)
+            surface.DrawOutlinedRect(0, 0, w, h, 1)
+            if self.Lerp > 0.01 then
+                draw.RoundedBox(h / 2, 0, 0, w * (0.35 + 0.65 * self.Lerp), h, Color(ADM.accent.r, ADM.accent.g, ADM.accent.b, 55 * self.Lerp))
+            end
+            local k = h - AU(6)
+            local kx = AU(3) + (w - k - AU(6)) * self.Lerp
+            draw.RoundedBox(2, kx, AU(3), k, k, on and ADM.accent or Color(110, 110, 110))
+            return true
+        end
+        function t:DoClick()
+            surface.PlaySound(SOUND_SELECT)
+            onToggle()
+        end
+        return t
+    end
+
+    -- ---------- window shell ----------
+    -- Each admin screen is its own box in the middle of the screen, with the game blurred
+    -- and drained of colour behind it.
+    local pages = {}
+
+    local function ClosePage(page, onDone)
+        if not IsValid(page) or page.Closing then return end
+        page.Closing = true
+        page:SetMouseInputEnabled(false)
+        page:SetKeyboardInputEnabled(false)
+        page:AlphaTo(0, 0.18, 0, function()
+            if IsValid(page) then page:Remove() end
+            if onDone then onDone() end
+        end)
+        if page.OnPageClose then page:OnPageClose() end
+    end
+
+    -- boxW / boxH: size of the window (defaults to most of the screen)
+    local function CreatePage(title, subtitle, onBack, boxW, boxH)
+        if IsValid(currentPage) then
+            currentPage:Remove()
+        end
+
+        local page = vgui.Create("EditablePanel")
+        currentPage = page
+        pages[page] = true
+        page:SetSize(ScrW(), ScrH())
+        page:SetPos(0, 0)
+        page:MakePopup()
+        page:SetAlpha(0)
+        page:AlphaTo(255, 0.15, 0)
+        page.Paint = function() end
+        page.OnRemove = function(self)
+            pages[self] = nil
+            if currentPage == self then currentPage = nil end
+        end
+        -- click outside the box closes it
+        page.OnMousePressed = function(self, code)
+            if code == MOUSE_LEFT and not self.Closing then ClosePage(self, onBack) end
+        end
+
+        boxW = math.min(boxW or (ScrW() - AU(120)), ScrW() - AU(40))
+        boxH = math.min(boxH or (ScrH() - AU(120)), ScrH() - AU(40))
+
+        local box = vgui.Create("DPanel", page)
+        page.box = box
+        box:SetSize(boxW, boxH)
+        box:SetPos(math.floor((ScrW() - boxW) / 2), math.floor((ScrH() - boxH) / 2) + AU(18))
+        box:MoveTo(math.floor((ScrW() - boxW) / 2), math.floor((ScrH() - boxH) / 2), 0.3, 0, 0.3)
+        box.Paint = function(self, w, h)
+            draw.RoundedBox(4, 0, 0, w, h, Color(20, 20, 20, 235))
+            surface.SetDrawColor(ADM.border.r, ADM.border.g, ADM.border.b, 60)
+            surface.DrawOutlinedRect(0, 0, w, h, 1)
+        end
+        box.OnMousePressed = function() end -- don't let clicks inside fall through to "close"
+
+        -- header strip inside the box
+        local headH = AU(64)
+        local top = vgui.Create("DPanel", box)
+        page.topBar = top
+        top:Dock(TOP)
+        top:SetTall(headH)
+        top.OpenTime = CurTime()
+        top.Paint = function(self, w, h)
+            draw.RoundedBoxEx(4, 0, 0, w, h, ADM.bar, true, true, false, false)
+            surface.SetDrawColor(ADM.border.r, ADM.border.g, ADM.border.b, 50)
+            surface.DrawRect(0, h - 1, w, 1)
+            draw.SimpleText(Reveal(title, self.OpenTime), "ZB_Adm_Title", AU(16), subtitle and h * 0.4 or h / 2, ADM.text, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
+            if subtitle then
+                draw.SimpleText(subtitle, "ZB_Adm_Tiny", AU(18), h * 0.78, ADM.textDim, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
+            end
+        end
+        local back = Button(top, onBack and "RETURN" or "CLOSE", function()
+            ClosePage(page, onBack)
+        end)
+        top.PerformLayout = function(self, w, h)
+            local pad = AU(6)
+            local bw = AU(150)
+            local bh = AU(40)
+            back:SetSize(bw, bh)
+            back:SetPos(w - pad - bw, AU(4))
+        end
+
+        local body = vgui.Create("DPanel", box)
+        page.body = body
+        body:Dock(FILL)
+        body.Paint = function() end
+
+        return page, body
+    end
+
+    hook.Add("PostDrawHUD", "ZB_AdminBackdrop", function()
+        for page in pairs(pages) do
+            if not IsValid(page) then pages[page] = nil continue end
+            local mul = page:GetAlpha() / 255
+            if mul <= 0 then continue end
+            cam.Start2D()
+                if hg and hg.PaintMenuBackgroundMono then
+                    hg.PaintMenuBackgroundMono(ScrW(), ScrH(), mul)
                 else
-                    surface.PlaySound("buttons/button17.wav")
+                    surface.SetDrawColor(8, 8, 8, 225 * mul)
+                    surface.DrawRect(0, 0, ScrW(), ScrH())
                 end
-            end
+            cam.End2D()
+            break
         end
-        
-        return modePanel
+    end)
+
+    local function ModeInfo(key)
+        for _, m in ipairs(zb.availableModes) do
+            if m.key == key then return m end
+        end
+        return { key = key, name = key }
     end
-    
-    local function CreateQueuePanel(frame)
-        local queuePanel = vgui.Create("DPanel", frame)
-        queuePanel:SetSize(frame:GetWide() / 2 - 10, frame:GetTall())
-        queuePanel:Dock(RIGHT)
-        queuePanel:DockMargin(5, 5, 5, 5)
-        StyleElement(queuePanel, Color(30, 30, 30, 200))
-        
-        queuePanelInstance = queuePanel
-        
-        local titleLabel = vgui.Create("DLabel", queuePanel)
-        titleLabel:SetText("Game Mode Queue")
-        titleLabel:SetFont("DermaLarge")
-        titleLabel:SetTextColor(Color(255, 200, 0))
-        titleLabel:Dock(TOP)
-        titleLabel:DockMargin(0, 5, 0, 5)
-        titleLabel:SetContentAlignment(5) 
-        
-        local queueScroll = vgui.Create("DScrollPanel", queuePanel)
-        queueScroll:Dock(FILL)
-        queueScroll:DockMargin(5, 5, 5, 5)
-        
-        local saveBtn = vgui.Create("DButton", queuePanel)
-        saveBtn:SetText("Apply Queue")
-        saveBtn:Dock(BOTTOM)
-        saveBtn:DockMargin(5, 5, 5, 5)
-        saveBtn:SetTall(30)
-        saveBtn.DoClick = function()
-            //if #zb.RoundList > 0 then
-                local tbl = table.Copy(zb.RoundList)
-                //table.insert(tbl, 1, zb.nextround)
-                net.Start("ZB_UpdateRoundList")
-                    net.WriteTable(tbl)
-                    net.WriteBool(true)
-                net.SendToServer()
-                
-                chat.AddText(Color(0, 255, 0), "Game mode queue has been set!")
-            //else
-                //chat.AddText(Color(255, 0, 0), "Game mode queue is empty!")
-            //end
+
+    local function SendRoundList(apply)
+        net.Start("ZB_UpdateRoundList")
+            net.WriteTable(zb.RoundList)
+            net.WriteBool(apply and true or false)
+        net.SendToServer()
+    end
+
+    local OpenAdminMenu -- forward
+
+    -- ---------- round queue (right column) ----------
+    local function BuildQueueColumn(parent)
+        local col = vgui.Create("DPanel", parent)
+        col.Paint = function(self, w, h)
+            SectionLine("ROUND QUEUE", 0, AU(10), w)
         end
-        
-        local clearBtn = vgui.Create("DButton", queuePanel)
-        clearBtn:SetText("Clear Queue")
-        clearBtn:Dock(BOTTOM)
-        clearBtn:DockMargin(5, 5, 5, 5)
-        clearBtn:SetTall(30)
-		clearBtn.DoClick = function()
-			zb.RoundList = {}
-			queuePanel:QueueUpdate()
-			
-			net.Start("ZB_UpdateRoundList")
-				net.WriteTable({})
-				net.WriteBool(false)
-			net.SendToServer()
-			
-			chat.AddText(Color(255, 165, 0), "Game mode queue cleared!")
-		end
-        
-        function queuePanel:QueueUpdate()
-            queueScroll:Clear()
-            
-            if zb.nextround and zb.nextround ~= "" then
-                local nextRoundLabel = vgui.Create("DLabel", queueScroll)
-                nextRoundLabel:SetText("Next Mode: " .. zb.nextround)
-                nextRoundLabel:SetFont("DermaDefaultBold")
-                nextRoundLabel:SetTextColor(Color(100, 255, 100))
-                nextRoundLabel:Dock(TOP)
-                nextRoundLabel:DockMargin(5, 0, 0, 10)
-                nextRoundLabel:SizeToContents()
+        queueView = col
+
+        local buttons = vgui.Create("DPanel", col)
+        buttons:Dock(BOTTOM)
+        buttons:SetTall(AU(48))
+        buttons:DockMargin(0, AU(10), 0, 0)
+        buttons.Paint = function() end
+
+        local apply = Button(buttons, "APPLY QUEUE", function()
+            SendRoundList(true)
+            chat.AddText(Color(0, 255, 0), "Game mode queue has been set!")
+        end)
+        local clear = Button(buttons, "CLEAR QUEUE", function()
+            zb.RoundList = {}
+            col:QueueUpdate()
+            SendRoundList(false)
+            chat.AddText(Color(255, 165, 0), "Game mode queue cleared!")
+        end, { danger = true })
+        buttons.PerformLayout = function(self, w, h)
+            local gap = AU(10)
+            local bw = math.floor((w - gap) / 2)
+            apply:SetPos(0, 0)
+            apply:SetSize(bw, h)
+            clear:SetPos(bw + gap, 0)
+            clear:SetSize(w - bw - gap, h)
+        end
+
+        local scroll = vgui.Create("DScrollPanel", col)
+        scroll:Dock(FILL)
+        scroll:DockMargin(0, AU(26), 0, 0)
+        scroll.Paint = function() end
+        StyleScroll(scroll)
+
+        local rowH = AU(44)
+        local gap = AU(6)
+        local drag = nil -- {index, startY, active}
+
+        local function DropIndex()
+            local canvas = scroll:GetCanvas()
+            local _, cy = canvas:ScreenToLocal(gui.MouseX(), gui.MouseY())
+            local n = #zb.RoundList
+            return math.Clamp(math.floor((cy + gap / 2) / (rowH + gap)) + 1, 1, math.max(n, 1))
+        end
+
+        local function FinishDrag()
+            if not drag then return end
+            local from = drag.index
+            local wasActive = drag.active
+            drag = nil
+            if not wasActive then return end
+            local to = DropIndex()
+            if to ~= from and zb.RoundList[from] then
+                local item = table.remove(zb.RoundList, from)
+                table.insert(zb.RoundList, to, item)
+                surface.PlaySound(SOUND_SELECT)
+                SendRoundList(false)
             end
-            
+            col:QueueUpdate()
+        end
+
+        -- drop marker + the dragged row following the cursor
+        scroll:GetCanvas().PaintOver = function(self, w, h)
+            if not drag or not drag.active then return end
+            local to = DropIndex()
+            local y = (to - 1) * (rowH + gap)
+            if to > drag.index then y = y + rowH + gap end
+            if to == drag.index then return end
+            surface.SetDrawColor(ADM.accent.r, ADM.accent.g, ADM.accent.b, 200)
+            surface.DrawRect(0, math.max(0, y - math.ceil(gap / 2) - 1), w, 2)
+        end
+
+        function col:QueueUpdate()
+            scroll:Clear()
             for idx, modeKey in ipairs(zb.RoundList) do
-                local mode = nil
-                
-                for _, availableMode in ipairs(zb.availableModes) do
-                    if availableMode.key == modeKey then
-                        mode = availableMode
-                        break
+                local mode = ModeInfo(modeKey)
+                local row = vgui.Create("DPanel", scroll)
+                row:Dock(TOP)
+                row:DockMargin(0, 0, AU(6), gap)
+                row:SetTall(rowH)
+                row:SetCursor("sizens")
+                row.HoverLerp = 0
+                row.Paint = function(self, w, h)
+                    local dragging = drag and drag.active and drag.index == idx
+                    self.HoverLerp = LerpFT(0.2, self.HoverLerp, (self:IsHovered() or self:IsChildHovered() or dragging) and 1 or 0)
+                    if dragging then surface.SetAlphaMultiplier(0.45) end
+                    Box(w, h, self.HoverLerp, idx == 1)
+                    -- grip dots
+                    for gy = 0, 2 do
+                        for gx = 0, 1 do
+                            surface.SetDrawColor(150, 150, 150, 200)
+                            surface.DrawRect(AU(14) + gx * AU(5), h / 2 - AU(6) + gy * AU(5), AU(2), AU(2))
+                        end
+                    end
+                    draw.SimpleText(idx == 1 and "NEXT" or ("#" .. idx), "ZB_Adm_Small", AU(34), h / 2, idx == 1 and ADM.white or ADM.textDim, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
+                    draw.SimpleText(mode.name, "ZB_Adm_Row", AU(96), h / 2, ADM.text, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
+                    if dragging then surface.SetAlphaMultiplier(1) end
+                end
+                row.OnMousePressed = function(self, code)
+                    if code ~= MOUSE_LEFT then return end
+                    drag = { index = idx, startY = gui.MouseY(), active = false }
+                    self:MouseCapture(true)
+                end
+                row.OnMouseReleased = function(self, code)
+                    if code ~= MOUSE_LEFT then return end
+                    self:MouseCapture(false)
+                    FinishDrag()
+                end
+                row.Think = function(self)
+                    if drag and drag.index == idx and not drag.active and math.abs(gui.MouseY() - drag.startY) > AU(4) then
+                        drag.active = true
+                    end
+                    if drag and drag.index == idx and not input.IsMouseDown(MOUSE_LEFT) then
+                        self:MouseCapture(false)
+                        FinishDrag()
                     end
                 end
-                
-                if not mode then
-                    mode = {key = modeKey, name = modeKey}
+
+                local remove = vgui.Create("DButton", row)
+                remove:Dock(RIGHT)
+                remove:SetWide(rowH)
+                remove:SetText("")
+                remove.Paint = function(self, w, h)
+                    draw.SimpleText("x", "ZB_Adm_Row", w / 2, h / 2 - 1, self:IsHovered() and ADM.danger or ADM.textDim, TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
+                    return true
                 end
-                
-                CreateModeItem(queueScroll, mode, queuePanel, idx)
+                remove.DoClick = function()
+                    surface.PlaySound(SOUND_SELECT)
+                    table.remove(zb.RoundList, idx)
+                    col:QueueUpdate()
+                    SendRoundList(false)
+                end
+            end
+
+            if #zb.RoundList == 0 then
+                local empty = vgui.Create("DPanel", scroll)
+                empty:Dock(TOP)
+                empty:SetTall(rowH)
+                empty.Paint = function(self, w, h)
+                    draw.SimpleText("QUEUE IS EMPTY", "ZB_Adm_Small", w / 2, h / 2, ADM.textDim, TEXT_ALIGN_CENTER, TEXT_ALIGN_CENTER)
+                end
             end
         end
-        
-        queuePanel:QueueUpdate()
-        return queuePanel
+
+        col:QueueUpdate()
+        return col
     end
 
-    local function OpenModeSelection(command)
-        local frame = vgui.Create("ZFrame")
-        frame:SetSize(700, 500)
-        frame:Center()
-        frame:SetTitle("Game Mode Manager")
-        frame:MakePopup()
-        
+    -- ---------- mode list (left column) + page ----------
+    local allowedModes = {
+        ["vip"] = true,
+        ["cstrike"] = true,
+        ["hmcd"] = true,
+        ["standard"] = true,
+        ["soe"] = true,
+        ["improvision"] = true,
+        ["suicidelunatic"] = true,
+        ["active_shooter"] = true,
+        ["hl2dm"] = true,
+        ["riot"] = true,
+        ["gwars"] = true,
+        ["criresp"] = true,
+        ["realish"] = true,
+    }
+
+    -- one page for everything: queue modes, or set the next / auto next mode straight from a row
+    local function OpenModeSelection()
+        local page, body = CreatePage("GAME MODE QUEUE", "DRAG TO REORDER  /  TOP ROW PLAYS NEXT  /  SET NEXT OR SET AUTO FROM ANY MODE", function() OpenAdminMenu() end, math.min(AU(1500), ScrW() - AU(120)), ScrH() - AU(120))
         selectedModes = {}
-        
-        local queuePanel = CreateQueuePanel(frame)
-        
-        local leftPanel = vgui.Create("DPanel", frame)
-        leftPanel:SetSize(frame:GetWide() / 2 - 10, frame:GetTall())
-        leftPanel:Dock(LEFT)
-        leftPanel:DockMargin(5, 5, 5, 5)
-        StyleElement(leftPanel, Color(30, 30, 30, 200))
-        
-        local titleLabel = vgui.Create("DLabel", leftPanel)
-        titleLabel:SetText("Available Game Modes")
-        titleLabel:SetFont("DermaLarge")
-        titleLabel:SetTextColor(Color(255, 200, 0))
-        titleLabel:Dock(TOP)
-        titleLabel:DockMargin(0, 5, 0, 5)
-        titleLabel:SetContentAlignment(5) 
-        
-        local searchBar = vgui.Create("DTextEntry", leftPanel)
-        searchBar:SetPlaceholderText("Search game modes...")
-        searchBar:Dock(TOP)
-        searchBar:DockMargin(5, 5, 5, 5)
-        searchBar:SetTall(25)
-        
-        local dscroll = vgui.Create("DScrollPanel", leftPanel)
-        dscroll:Dock(FILL)
-        dscroll:DockMargin(5, 5, 5, 5)
-        
-        local modeItems = {}
-        
-        local function UpdateSearch(filter)
-            filter = filter:lower()
-            
-            for _, item in ipairs(modeItems) do
-                local visible = filter == "" or string.find(item.Mode.name:lower(), filter)
-                item:SetVisible(visible)
-            end
-            
-            dscroll:InvalidateLayout()
+        page.OnPageClose = function()
+            queueView = nil
         end
-        
-        searchBar.OnChange = function(self)
-            UpdateSearch(self:GetValue())
+
+        local left = vgui.Create("DPanel", body)
+        left.Paint = function(self, w, h)
+            SectionLine("AVAILABLE GAME MODES", 0, AU(10), w)
         end
-        
-        local allowedModes = {
-            ["vip"] = true,
-            ["cstrike"] = true,
-            ["hmcd"] = true,
-            ["standard"] = true,
-            ["soe"] = true,
-            ["improvision"] = true,
-			["suicidelunatic"] = true,
-			["active_shooter"] = true,
-            ["hl2dm"] = true,
-            ["riot"] = true,
-            ["gwars"] = true,
-["criresp"] = true,
-			["realish"] = true,
-		}
-        
-        for i, mode in SortedPairsByMemberValue(zb.availableModes,"canlaunch",true) do
-            if !LocalPlayer():IsSuperAdmin() and !allowedModes[mode.key] then continue end
-            
-            local modeBtn = CreateModeItem(dscroll, mode)
-            table.insert(modeItems, modeBtn)
-            
-            modeBtn:SetCursor("hand")
-            modeBtn:SetTooltip("Click to select/unselect mode")
-            
-            local inQueue = false
-            for _, queuedModeKey in ipairs(zb.RoundList) do
-                if queuedModeKey == mode.key then
-                    inQueue = true
-                    break
+        local right = BuildQueueColumn(body)
+
+        body.PerformLayout = function(self, w, h)
+            local m = AU(16)
+            local gap = AU(24)
+            local lw = math.floor((w - m * 2 - gap) * 0.56)
+            left:SetPos(m, m)
+            left:SetSize(lw, h - m * 2)
+            right:SetPos(m + lw + gap, m)
+            right:SetSize(w - m * 2 - lw - gap, h - m * 2)
+        end
+
+        local search = vgui.Create("DTextEntry", left)
+        search:Dock(TOP)
+        search:DockMargin(0, AU(26), 0, AU(10))
+        search:SetTall(AU(38))
+        StyleEntry(search, "Search game modes...")
+        search:SetUpdateOnType(true)
+
+        -- batch row: add every toggled mode at once
+        do
+            local batch = vgui.Create("DPanel", left)
+            batch:Dock(BOTTOM)
+            batch:SetTall(AU(48))
+            batch:DockMargin(0, AU(10), 0, 0)
+            batch.Paint = function() end
+
+            local function Selected()
+                local keys = {}
+                for key, on in pairs(selectedModes) do
+                    if on then keys[#keys + 1] = key end
                 end
+                return keys
             end
 
-            local indicator = vgui.Create("DPanel", modeBtn)
-            indicator:SetSize(16, 7)
-            indicator:SetPos(8, 4)
-            indicator.IndiColor = Color(0, 0, 0, 0)
-            indicator.Paint = function(self, w, h)
-                draw.RoundedBox(0, 0, 0, w, h, indicator.IndiColor)
+            local first = Button(batch, "QUEUE SELECTED FIRST", function()
+                local keys = Selected()
+                if #keys == 0 then chat.AddText(Color(255, 0, 0), "No modes selected!") return end
+                for i = #keys, 1, -1 do table.insert(zb.RoundList, 1, keys[i]) end
+                selectedModes = {}
+                right:QueueUpdate()
+                SendRoundList(false)
+                chat.AddText(Color(0, 255, 0), "Added " .. #keys .. " modes to beginning of queue!")
+            end)
+            local last = Button(batch, "QUEUE SELECTED LAST", function()
+                local keys = Selected()
+                if #keys == 0 then chat.AddText(Color(255, 0, 0), "No modes selected!") return end
+                for _, key in ipairs(keys) do table.insert(zb.RoundList, key) end
+                selectedModes = {}
+                right:QueueUpdate()
+                SendRoundList(false)
+                chat.AddText(Color(0, 255, 0), "Added " .. #keys .. " modes to end of queue!")
+            end)
+            batch.PerformLayout = function(self, w, h)
+                local gap = AU(10)
+                local bw = math.floor((w - gap) / 2)
+                first:SetPos(0, 0)
+                first:SetSize(bw, h)
+                last:SetPos(bw + gap, 0)
+                last:SetSize(w - bw - gap, h)
             end
+        end
 
-            if mode.canlaunch == 1 then
-                indicator.IndiColor = Color(0,255,34)
-                indicator:SetTooltip("This mode can launch")
-            end
+        local scroll = vgui.Create("DScrollPanel", left)
+        scroll:Dock(FILL)
+        scroll.Paint = function() end
+        StyleScroll(scroll)
 
-            if inQueue then
-                indicator.IndiColor = Color(255, 155, 0, 255)
-                indicator:SetTooltip("This mode is already in queue")
+        local items = {}
+        for _, mode in SortedPairsByMemberValue(zb.availableModes, "canlaunch", true) do
+            if not LocalPlayer():IsSuperAdmin() and not allowedModes[mode.key] then continue end
+
+            local row = vgui.Create("DPanel", scroll)
+            row:Dock(TOP)
+            row:DockMargin(0, 0, AU(6), AU(6))
+            row:SetTall(AU(48))
+            row.Mode = mode
+            row.HoverLerp = 0
+            row.Paint = function(self, w, h)
+                self.HoverLerp = LerpFT(0.2, self.HoverLerp, (self:IsHovered() or self:IsChildHovered()) and 1 or 0)
+                Box(w, h, self.HoverLerp, selectedModes[mode.key])
+                -- status square: can launch / can't / already queued
+                local inQueue = table.HasValue(zb.RoundList, mode.key)
+                local sq = mode.canlaunch == 0 and ADM.danger or (inQueue and ADM.warn or (mode.canlaunch == 1 and ADM.good or ADM.textDim))
+                surface.SetDrawColor(sq.r, sq.g, sq.b, 220)
+                surface.DrawRect(AU(16), h / 2 - AU(3), AU(6), AU(6))
+                draw.SimpleText(mode.name, "ZB_Adm_Row", AU(34), h / 2, ADM.text, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
             end
-     
-            if mode.canlaunch == 0 then
-                indicator.IndiColor = Color(255,0,0,255)
-                indicator:SetTooltip("This mode can't launch")
-            end
-            
-            if command == "setmode" or command == "setforcemode" then
-                local selectBtn = vgui.Create("DButton", modeBtn)
-                selectBtn:SetSize(80, 26)
-                selectBtn:Dock(RIGHT)
-                selectBtn:DockMargin(5, 7, 5, 7)
-                selectBtn:SetText("Select")
-                selectBtn.DoClick = function()
-                    net.Start("AdminSetGameMode")
-                    net.WriteString(command)
+            row:SetTooltip(mode.canlaunch == 0 and "This mode can't launch" or (mode.canlaunch == 1 and "This mode can launch" or false))
+
+            local function SetMode(cmd)
+                net.Start("AdminSetGameMode")
+                    net.WriteString(cmd)
                     net.WriteString(mode.key)
-                    net.WriteBool(false) 
+                    net.WriteBool(false)
+                net.SendToServer()
+                chat.AddText(Color(0, 255, 0), (cmd == "setmode" and "Next mode set to " or "Auto next mode set to ") .. mode.name)
+                timer.Simple(0.3, function()
+                    net.Start("ZB_RequestRoundList")
                     net.SendToServer()
-                    frame:Close()
-                end
+                end)
             end
-        end
-        
 
-        local batchPanel = vgui.Create("DPanel", leftPanel)
-        batchPanel:Dock(BOTTOM)
-        batchPanel:DockMargin(5, 5, 5, 5)
-        batchPanel:SetTall(80)
-        StyleElement(batchPanel, Color(40, 40, 40, 200))
-        
-        local batchTitle = vgui.Create("DLabel", batchPanel)
-        batchTitle:SetText("Batch Operations")
-        batchTitle:SetFont("DermaDefaultBold")
-        batchTitle:SetTextColor(Color(255, 255, 255))
-        batchTitle:Dock(TOP)
-        batchTitle:DockMargin(0, 5, 0, 5)
-        batchTitle:SetContentAlignment(5)
-        
-        local addToQueueBtn = vgui.Create("DButton", batchPanel)
-        addToQueueBtn:SetText("Add Selected to Beginning of Queue")
-        addToQueueBtn:Dock(TOP)
-        addToQueueBtn:DockMargin(5, 0, 5, 5)
-        addToQueueBtn:SetTall(26)
-        addToQueueBtn.DoClick = function()
-            local selectedCount = 0
-            
-            local selectedKeys = {}
-            for key, selected in pairs(selectedModes) do
-                if selected then
-                    table.insert(selectedKeys, 1, key) 
-                    selectedCount = selectedCount + 1
+            local tog = Toggle(row, function() return selectedModes[mode.key] and true or false end, function()
+                selectedModes[mode.key] = not selectedModes[mode.key]
+            end)
+            local add = Button(row, "+ QUEUE", function()
+                table.insert(zb.RoundList, mode.key)
+                right:QueueUpdate()
+                SendRoundList(false)
+            end, { font = "ZB_Adm_Small" })
+            local setNext = Button(row, "SET NEXT", function() SetMode("setmode") end, { font = "ZB_Adm_Small" })
+            setNext:SetTooltip("Play this mode next round")
+            local setAuto = Button(row, "SET AUTO", function() SetMode("setforcemode") end, { font = "ZB_Adm_Small" })
+            setAuto:SetTooltip("Set this as the auto next mode")
+            row.PerformLayout = function(self, w, h)
+                local tw, th = AU(46), AU(22)
+                tog:SetSize(tw, th)
+                tog:SetPos(w - AU(12) - tw, math.floor((h - th) / 2))
+                local bh = h - AU(14)
+                local x = w - AU(12) - tw - AU(10)
+                for _, b in ipairs({ add, setAuto, setNext }) do
+                    local bw = AU(100)
+                    x = x - bw
+                    b:SetSize(bw, bh)
+                    b:SetPos(x, AU(7))
+                    x = x - AU(6)
                 end
             end
-            
-            for i = 1, #selectedKeys do
-                table.insert(zb.RoundList, 1, selectedKeys[i])
-            end
-            
-			if selectedCount > 0 then
-				queuePanel:QueueUpdate()
-				
-				net.Start("ZB_UpdateRoundList")
-					net.WriteTable(zb.RoundList)
-					net.WriteBool(false)
-				net.SendToServer()
-				
-				chat.AddText(Color(0, 255, 0), "Added " .. selectedCount .. " modes to beginning of queue!")
-                
-                selectedModes = {}
-                for _, item in ipairs(modeItems) do
-                    item.Selected = false
-                end
-            else
-                chat.AddText(Color(255, 0, 0), "No modes selected!")
-            end
-        end
-        
-        local addToEndBtn = vgui.Create("DButton", batchPanel)
-        addToEndBtn:SetText("Add Selected to End of Queue")
-        addToEndBtn:Dock(TOP)
-        addToEndBtn:DockMargin(5, 0, 5, 0)
-        addToEndBtn:SetTall(26)
-        addToEndBtn.DoClick = function()
-            local selectedCount = 0
-            
-            for key, selected in pairs(selectedModes) do
-                if selected then
-                    table.insert(zb.RoundList, key)
-                    selectedCount = selectedCount + 1
-                end
-            end
-            
-			if selectedCount > 0 then
-				queuePanel:QueueUpdate()
-				
-				net.Start("ZB_UpdateRoundList")
-					net.WriteTable(zb.RoundList)
-					net.WriteBool(false)
-				net.SendToServer()
-				
-				chat.AddText(Color(0, 255, 0), "Added " .. selectedCount .. " modes to end of queue!")
-                
 
-                selectedModes = {}
-                for _, item in ipairs(modeItems) do
-                    item.Selected = false
-                end
-            else
-                chat.AddText(Color(255, 0, 0), "No modes selected!")
+            items[#items + 1] = row
+        end
+
+        search.OnValueChange = function(self, value)
+            local filter = string.lower(value or "")
+            for _, row in ipairs(items) do
+                row:SetVisible(filter == "" or string.find(string.lower(row.Mode.name), filter, 1, true) ~= nil)
             end
+            scroll:InvalidateLayout()
         end
-        
-        local refreshBtn = vgui.Create("DButton", leftPanel)
-        refreshBtn:SetText("Refresh Data")
-        refreshBtn:Dock(BOTTOM)
-        refreshBtn:DockMargin(5, 5, 5, 5)
-        refreshBtn:SetTall(30)
-        refreshBtn.DoClick = function()
-            net.Start("ZB_RequestRoundList")
-            net.SendToServer()
-        end
-        
-        timer.Create("QueueAutoRefresh", 5, 0, function()
-            if IsValid(frame) then
-                //net.Start("ZB_RequestRoundList")
-                //net.SendToServer()
-            else
-                timer.Remove("QueueAutoRefresh")
-            end
-        end)
-        
-        frame.OnClose = function()
-            timer.Remove("QueueAutoRefresh")
-            queuePanelInstance = nil
-        end
-        
+
         net.Start("ZB_RequestRoundList")
         net.SendToServer()
     end
 
-    local statsPanelInstance = nil
+    -- ---------- player SQL stats ----------
     local adminStatsRows = {}
 
     net.Receive("ZB_AdminStatsSend", function()
         adminStatsRows = net.ReadTable() or {}
 
-        if IsValid(statsPanelInstance) and statsPanelInstance.RefreshRows then
-            statsPanelInstance:RefreshRows()
+        if IsValid(statsPage) and statsPage.RefreshRows then
+            statsPage:RefreshRows()
         end
     end)
 
@@ -501,254 +668,225 @@ if CLIENT then
 
     local function OpenPlayerStatsMenu()
         if not LocalPlayer():IsSuperAdmin() then return end
-        if IsValid(statsPanelInstance) then return end
 
-        local frame = vgui.Create("ZFrame")
-        statsPanelInstance = frame
-        frame:SetSize(900, 560)
-        frame:Center()
-        frame:SetTitle("Player SQL Stats")
-        frame:MakePopup()
+        local page, body = CreatePage("PLAYER SQL STATS", "PICK A PLAYER, EDIT, SAVE", function() OpenAdminMenu() end, math.min(AU(1400), ScrW() - AU(120)), ScrH() - AU(120))
+        statsPage = page
 
-        local topPanel = vgui.Create("DPanel", frame)
-        topPanel:Dock(TOP)
-        topPanel:SetTall(35)
-        topPanel:DockMargin(5, 5, 5, 5)
+        local left = vgui.Create("DPanel", body)
+        left.Paint = function(self, w, h) SectionLine("PLAYERS", 0, AU(10), w) end
+        local right = vgui.Create("DPanel", body)
+        right.Paint = function(self, w, h) SectionLine("STATS", 0, AU(10), w) end
 
-        local search = vgui.Create("DTextEntry", topPanel)
+        body.PerformLayout = function(self, w, h)
+            local m = AU(16)
+            local gap = AU(24)
+            local lw = math.floor((w - m * 2 - gap) * 0.42)
+            left:SetPos(m, m)
+            left:SetSize(lw, h - m * 2)
+            right:SetPos(m + lw + gap, m)
+            right:SetSize(w - m * 2 - lw - gap, h - m * 2)
+        end
+
+        local topRow = vgui.Create("DPanel", left)
+        topRow:Dock(TOP)
+        topRow:DockMargin(0, AU(26), 0, AU(10))
+        topRow:SetTall(AU(38))
+        topRow.Paint = function() end
+
+        local search = vgui.Create("DTextEntry", topRow)
         search:Dock(FILL)
-        search:SetPlaceholderText("Search name or SteamID64")
+        search:DockMargin(0, 0, AU(10), 0)
+        StyleEntry(search, "Search name or SteamID64")
+        search:SetUpdateOnType(true)
 
-        local refreshBtn = vgui.Create("DButton", topPanel)
-        refreshBtn:Dock(RIGHT)
-        refreshBtn:SetWide(100)
-        refreshBtn:SetText("Refresh")
-        StyleElement(refreshBtn)
+        local refresh = Button(topRow, "REFRESH", function()
+            net.Start("ZB_AdminStatsRequest")
+            net.SendToServer()
+        end, { font = "ZB_Adm_Small" })
+        refresh:Dock(RIGHT)
+        refresh:SetWide(AU(110))
 
-        local leftPanel = vgui.Create("DPanel", frame)
-        leftPanel:Dock(LEFT)
-        leftPanel:SetWide(350)
-        leftPanel:DockMargin(5, 0, 5, 5)
-
-        local list = vgui.Create("DListView", leftPanel)
+        local list = vgui.Create("DScrollPanel", left)
         list:Dock(FILL)
-        list:AddColumn("Player")
-        list:AddColumn("SteamID64")
-        list:AddColumn("Status")
+        list.Paint = function() end
+        StyleScroll(list)
 
-        local rightPanel = vgui.Create("DScrollPanel", frame)
-        rightPanel:Dock(FILL)
-        rightPanel:DockMargin(0, 0, 5, 5)
+        local editor = vgui.Create("DScrollPanel", right)
+        editor:Dock(FILL)
+        editor:DockMargin(0, AU(26), 0, 0)
+        editor.Paint = function() end
+        StyleScroll(editor)
 
         local selectedRow
         local entries = {}
         local achievementEntries = {}
 
-        local function AddEntry(parent, label, key, value)
+        local function AddField(parent, label, key, value, store)
             local row = vgui.Create("DPanel", parent)
             row:Dock(TOP)
-            row:SetTall(28)
-            row:DockMargin(0, 0, 0, 4)
-
-            local title = vgui.Create("DLabel", row)
-            title:Dock(LEFT)
-            title:SetWide(110)
-            title:SetText(label)
-            title:SetTextColor(Color(255, 255, 255))
-
+            row:SetTall(AU(38))
+            row:DockMargin(0, 0, AU(6), AU(6))
+            row.Paint = function(self, w, h)
+                draw.SimpleText(label, "ZB_Adm_Small", 0, h / 2, ADM.textIdle, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
+            end
             local entry = vgui.Create("DTextEntry", row)
             entry:Dock(FILL)
+            entry:DockMargin(AU(160), 0, 0, 0)
+            StyleEntry(entry)
             entry:SetText(tostring(value or 0))
-
-            entries[key] = entry
-        end
-
-        local function AddAchievementEntry(parent, key, value)
-            local row = vgui.Create("DPanel", parent)
-            row:Dock(TOP)
-            row:SetTall(28)
-            row:DockMargin(0, 0, 0, 4)
-
-            local title = vgui.Create("DLabel", row)
-            title:Dock(LEFT)
-            title:SetWide(110)
-            title:SetText(key)
-            title:SetTextColor(Color(255, 255, 255))
-
-            local entry = vgui.Create("DTextEntry", row)
-            entry:Dock(FILL)
-            entry:SetText(tostring(value or 0))
-
-            achievementEntries[key] = entry
+            store[key] = entry
         end
 
         local function ShowPlayer(row)
             selectedRow = row
             entries = {}
             achievementEntries = {}
-            rightPanel:Clear()
-
+            editor:Clear()
             if not row then return end
 
-            local title = vgui.Create("DLabel", rightPanel)
-            title:Dock(TOP)
-            title:SetTall(32)
-            title:SetFont("DermaDefaultBold")
-            title:SetText(row.name .. " | " .. row.steamid .. (row.active and " | ACTIVE" or ""))
-            title:SetTextColor(Color(255, 255, 255))
-
-            AddEntry(rightPanel, "XP", "experience", row.experience)
-            AddEntry(rightPanel, "Skill", "skill", row.skill)
-            AddEntry(rightPanel, "Deaths", "deaths", row.deaths)
-            AddEntry(rightPanel, "Kills", "kills", row.kills)
-            AddEntry(rightPanel, "Suicides", "suicides", row.suicides)
-            AddEntry(rightPanel, "Headshots", "headshots", row.headshots)
-            AddEntry(rightPanel, "Karma", "karma", row.karma)
-
-            local achTitle = vgui.Create("DLabel", rightPanel)
-            achTitle:Dock(TOP)
-            achTitle:SetTall(28)
-            achTitle:SetFont("DermaDefaultBold")
-            achTitle:SetText("Achievements")
-            achTitle:SetTextColor(Color(255, 255, 255))
-
-            for key, value in SortedPairs(row.achievements or {}) do
-                AddAchievementEntry(rightPanel, key, value)
+            local head = vgui.Create("DPanel", editor)
+            head:Dock(TOP)
+            head:SetTall(AU(44))
+            head:DockMargin(0, 0, AU(6), AU(8))
+            head.Paint = function(self, w, h)
+                draw.SimpleText(row.name, "ZB_Adm_Big", 0, h * 0.4, ADM.white, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
+                draw.SimpleText(row.steamid .. (row.active and "  /  ONLINE" or "  /  OFFLINE"), "ZB_Adm_Tiny", 0, h * 0.86, ADM.textDim, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
             end
 
-            local saveBtn = vgui.Create("DButton", rightPanel)
-            saveBtn:Dock(TOP)
-            saveBtn:SetTall(34)
-            saveBtn:DockMargin(0, 8, 0, 0)
-            saveBtn:SetText("Save Stats")
-            StyleElement(saveBtn)
-            saveBtn.DoClick = function()
-                if not selectedRow then return end
+            AddField(editor, "XP", "experience", row.experience, entries)
+            AddField(editor, "SKILL", "skill", row.skill, entries)
+            AddField(editor, "DEATHS", "deaths", row.deaths, entries)
+            AddField(editor, "KILLS", "kills", row.kills, entries)
+            AddField(editor, "SUICIDES", "suicides", row.suicides, entries)
+            AddField(editor, "HEADSHOTS", "headshots", row.headshots, entries)
+            AddField(editor, "KARMA", "karma", row.karma, entries)
 
-                local data = {name = selectedRow.name}
+            local achHead = vgui.Create("DPanel", editor)
+            achHead:Dock(TOP)
+            achHead:SetTall(AU(30))
+            achHead:DockMargin(0, AU(8), AU(6), AU(4))
+            achHead.Paint = function(self, w, h) SectionLine("ACHIEVEMENTS", 0, h / 2, w) end
+
+            for key, value in SortedPairs(row.achievements or {}) do
+                AddField(editor, string.upper(key), key, value, achievementEntries)
+            end
+
+            local save = Button(editor, "SAVE STATS", function()
+                if not selectedRow then return end
+                local data = { name = selectedRow.name }
                 for key, entry in pairs(entries) do
                     data[key] = entry:GetText()
                 end
-
                 data.achievements = {}
                 for key, entry in pairs(achievementEntries) do
                     data.achievements[key] = entry:GetText()
                 end
-
                 net.Start("ZB_AdminStatsSave")
                     net.WriteString(selectedRow.steamid)
                     net.WriteTable(data)
                 net.SendToServer()
-            end
+            end)
+            save:Dock(TOP)
+            save:SetTall(AU(46))
+            save:DockMargin(0, AU(10), AU(6), AU(10))
         end
 
-        function frame:RefreshRows()
-            local needle = search:GetText():lower()
+        function page:RefreshRows()
+            local needle = string.lower(search:GetText() or "")
             list:Clear()
-
             for _, row in ipairs(adminStatsRows) do
                 local name = tostring(row.name or "Unknown")
                 local steamID64 = tostring(row.steamid or "")
-
-                if needle == "" or name:lower():find(needle, 1, true) or steamID64:find(needle, 1, true) then
-                    local line = list:AddLine(name, steamID64, row.active and "Online" or "Offline")
-                    line.RowData = row
+                if needle == "" or string.find(string.lower(name), needle, 1, true) or string.find(steamID64, needle, 1, true) then
+                    local line = vgui.Create("DButton", list)
+                    line:Dock(TOP)
+                    line:SetTall(AU(46))
+                    line:DockMargin(0, 0, AU(6), AU(6))
+                    line:SetText("")
+                    line.HoverLerp = 0
+                    line.Paint = function(self, w, h)
+                        self.HoverLerp = LerpFT(0.2, self.HoverLerp, self:IsHovered() and 1 or 0)
+                        Box(w, h, self.HoverLerp, selectedRow == row)
+                        draw.SimpleText(name, "ZB_Adm_Row", AU(16), h * 0.38, ADM.text, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
+                        draw.SimpleText(steamID64, "ZB_Adm_Tiny", AU(16), h * 0.74, ADM.textDim, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
+                        draw.SimpleText(row.active and "ONLINE" or "OFFLINE", "ZB_Adm_Tiny", w - AU(14), h / 2, row.active and ADM.good or ADM.textDim, TEXT_ALIGN_RIGHT, TEXT_ALIGN_CENTER)
+                        return true
+                    end
+                    line.DoClick = function()
+                        surface.PlaySound(SOUND_SELECT)
+                        ShowPlayer(row)
+                    end
                 end
             end
         end
 
-        list.OnRowSelected = function(panel, index, line)
-            ShowPlayer(line.RowData)
-        end
+        search.OnValueChange = function() page:RefreshRows() end
+        page.OnPageClose = function() statsPage = nil end
 
-        search.OnValueChange = function()
-            frame:RefreshRows()
-        end
-
-        refreshBtn.DoClick = function()
-            net.Start("ZB_AdminStatsRequest")
-            net.SendToServer()
-        end
-
-        frame.OnClose = function()
-            statsPanelInstance = nil
-        end
-
+        page:RefreshRows()
         net.Start("ZB_AdminStatsRequest")
         net.SendToServer()
     end
 
-    local function OpenAdminMenu()
-        if IsValid(isMenuOpen) then return end
+    -- ---------- admin panel ----------
+    function OpenAdminMenu()
+        local buttonCount = LocalPlayer():IsSuperAdmin() and 3 or 2
+        local boxH = AU(64) + AU(24) + AU(94) + buttonCount * AU(72) + AU(14) + AU(24)
+        local page, body = CreatePage("ADMIN PANEL", "F6  /  " .. string.upper(LocalPlayer():Nick()), nil, AU(600), boxH)
 
-        isMenuOpen = vgui.Create("ZFrame")
-        local frame = isMenuOpen
-        frame:SetSize(300, 252)
-        frame:Center()
-        frame:SetTitle("Admin Panel")
-        frame:MakePopup()
+        local col = vgui.Create("DPanel", body)
+        col.Paint = function() end
 
-        local setModeBtn = vgui.Create("DButton", frame)
-        setModeBtn:SetText("Set Next Mode")
-        setModeBtn:Dock(TOP)
-        setModeBtn:DockMargin(5, 10, 5, 2)
-        setModeBtn:SetSize(300, 40)
-        StyleElement(setModeBtn)
-        setModeBtn.DoClick = function()
-            OpenModeSelection("setmode") 
+        -- status card: what's playing and what's next
+        local status = vgui.Create("DPanel", col)
+        status:Dock(TOP)
+        status:SetTall(AU(78))
+        status:DockMargin(0, 0, 0, AU(16))
+        status.Paint = function(self, w, h)
+            PanelPaint(self, w, h)
+            local rnd = CurrentRound and CurrentRound()
+            local cur = rnd and (rnd.PrintName or rnd.name) or "NONE"
+            local nxt = zb.RoundList[1] and ModeInfo(zb.RoundList[1]).name or "RANDOM"
+            local half = w / 2
+            draw.SimpleText("CURRENT", "ZB_Adm_Tiny", AU(16), h * 0.32, ADM.label, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
+            draw.SimpleText(string.upper(cur), "ZB_Adm_Row", AU(16), h * 0.64, ADM.white, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
+            draw.SimpleText("NEXT UP", "ZB_Adm_Tiny", half + AU(16), h * 0.32, ADM.label, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
+            draw.SimpleText(string.upper(nxt), "ZB_Adm_Row", half + AU(16), h * 0.64, ADM.white, TEXT_ALIGN_LEFT, TEXT_ALIGN_CENTER)
+            surface.SetDrawColor(255, 255, 255, 24)
+            surface.DrawRect(half, AU(14), 1, h - AU(28))
         end
 
-        local setForceModeBtn = vgui.Create("DButton", frame)
-        setForceModeBtn:SetText("Set Auto Next Mode")
-        setForceModeBtn:Dock(TOP)
-        setForceModeBtn:DockMargin(5, 2, 5, 2)
-        setForceModeBtn:SetSize(300, 40)
-        StyleElement(setForceModeBtn)
-        setForceModeBtn.DoClick = function()
-            OpenModeSelection("setforcemode")
-        end
-        
-        local queueModeBtn = vgui.Create("DButton", frame)
-        queueModeBtn:SetText("Manage Game Mode Queue")
-        queueModeBtn:Dock(TOP)
-        queueModeBtn:DockMargin(5, 2, 5, 2)
-        queueModeBtn:SetSize(300, 40)
-        StyleElement(queueModeBtn)
-        queueModeBtn.DoClick = function()
-            OpenModeSelection("queue")
+        local function Big(label, fn, opts)
+            opts = opts or {}
+            opts.font = "ZB_Adm_Big"
+            opts.alignLeft = true
+            local b = Button(col, label, fn, opts)
+            b:Dock(TOP)
+            b:SetTall(AU(62))
+            b:DockMargin(0, 0, 0, AU(10))
+            return b
         end
 
+        Big("GAME MODE QUEUE", function() OpenModeSelection() end)
         if LocalPlayer():IsSuperAdmin() then
-            local statsBtn = vgui.Create("DButton", frame)
-            statsBtn:SetText("Player SQL Stats")
-            statsBtn:Dock(TOP)
-            statsBtn:DockMargin(5, 2, 5, 2)
-            statsBtn:SetSize(300, 40)
-            StyleElement(statsBtn)
-            statsBtn.DoClick = function()
-                OpenPlayerStatsMenu()
-            end
+            Big("PLAYER SQL STATS", function() OpenPlayerStatsMenu() end)
+        end
+        local endRound = Big("END ROUND", function()
+            net.Start("AdminEndRound")
+            net.SendToServer()
+            ClosePage(page)
+        end, { danger = true })
+        endRound:DockMargin(0, AU(14), 0, 0)
+
+        body.PerformLayout = function(self, w, h)
+            local m = AU(24)
+            col:SetSize(w - m * 2, h - m * 2)
+            col:SetPos(m, m)
         end
 
-        local endRoundBtn = vgui.Create("DButton", frame)
-        endRoundBtn:SetText("End Round")
-        endRoundBtn:Dock(TOP)
-        endRoundBtn:DockMargin(5, 2, 5, 2)
-        endRoundBtn:SetSize(300, 40)
-        StyleElement(endRoundBtn)
-        endRoundBtn.DoClick = function()
-			net.Start("AdminEndRound")
-			net.SendToServer()
-			frame:Close()
-        end
-
-        frame.OnClose = function()
-            isMenuOpen = false
-        end
-        frame:InvalidateLayout(true)
-        frame:SizeToChildren(false, true)
+        net.Start("ZB_RequestRoundList")
+        net.SendToServer()
     end
-    
 
     hook.Add("InitPostEntity", "RequestModeData", function()
         if LocalPlayer():IsAdmin() then
@@ -759,10 +897,8 @@ if CLIENT then
         end
     end)
 
-    local f6Key = KEY_F6
-
     hook.Add("PlayerButtonDown", "OpenAdminMenuF6", function(ply, key)
-        if key == f6Key and LocalPlayer():IsAdmin() and not IsValid(isMenuOpen) then
+        if key == KEY_F6 and LocalPlayer():IsAdmin() and not IsValid(currentPage) then
             OpenAdminMenu()
         end
     end)
