@@ -145,3 +145,16 @@ hook.Add("HUDPaint", "LAMENT_StaminaBar", function()
 	surface.SetDrawColor(BAR.edge.r, BAR.edge.g, BAR.edge.b, BAR.edge.a * alpha)
 	surface.DrawOutlinedRect(x - 1, y - 1, w + 2, h + 2, 1)
 end)
+
+-- lament_stamina_debug: prints what the bar sees, to find out why it isn't showing
+concommand.Add("lament_stamina_debug", function()
+	local ply = LocalPlayer()
+	local org = IsValid(ply) and (ply.new_organism or ply.organism)
+	local st = org and org.stamina
+	print("[LAMENT stamina bar] file loaded: yes")
+	print("  hook registered:", hook.GetTable().HUDPaint and hook.GetTable().HUDPaint.LAMENT_StaminaBar ~= nil)
+	print("  alive:", IsValid(ply) and ply:Alive())
+	print("  synced value (lament_stamina, -1 = server file not running):", IsValid(ply) and ply:GetNW2Float("lament_stamina", -1))
+	print("  organism stamina:", st and st[1], "max:", st and (st.max or st.range))
+	print("  bar alpha now:", alpha)
+end)
