@@ -459,9 +459,9 @@ end)
 --;; ---------- featured maps ----------
 -- Modes with their own maps offer them through MODE:GetFeaturedMaps(currentMap), returning
 -- {{map = , mode = , name = , sub = , desc = , color = {r, g, b}}, ...}
--- The FEATURED row (map-specific modes like Danger Zone) only shows up in 35% of votes, and then
+-- The FEATURED row (map-specific modes like Danger Zone) only shows up in 45% of votes, and then
 -- offers one mode. When more than one has maps to offer, one is picked by these weights (others: 50).
-local FEATURED_CHANCE = 0.35
+local FEATURED_CHANCE = 0.45
 local FEATURED_WEIGHTS = {br = 65}
 
 local function CollectFeatured(opts)

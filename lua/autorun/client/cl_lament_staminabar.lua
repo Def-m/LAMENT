@@ -23,12 +23,8 @@ local fullSince = 0
 local lastRaw, lastRawTime = nil, 0
 local rate = 0             -- fraction per second, smoothed
 local predicted = 1
-<<<<<<< HEAD
 -- on a dedicated server stamina only arrives about once a second, so keep guessing that long
 local MAX_EXTRAPOLATE = 1.4 -- stop guessing if no update for this long
-=======
-local MAX_EXTRAPOLATE = 0.6 -- stop guessing if no update for this long
->>>>>>> ac58ccb8ce6870fd5d639be224dab681f10c4250
 
 local shownVel = 0         -- speed of the displayed fill (for the spring)
 local SMOOTH_DOWN = 0.38   -- seconds-ish to settle when stamina drops (slide, don't snap)
@@ -52,15 +48,11 @@ end
 
 hook.Add("HUDPaint", "LAMENT_StaminaBar", function()
 	local ply = LocalPlayer()
-<<<<<<< HEAD
 	-- the newest copy from the server lives in new_organism; ply.organism is only replaced
 	-- on a forced send, so on a dedicated server it stays stuck at the spawn value (full).
 	-- (on a listen server the host shares the server's live table, which is why it worked there)
 	local org = IsValid(ply) and ply:Alive() and (ply.new_organism or ply.organism)
 	local st = org and org.stamina
-=======
-	local st = IsValid(ply) and ply:Alive() and ply.organism and ply.organism.stamina
->>>>>>> ac58ccb8ce6870fd5d639be224dab681f10c4250
 	local frac, visible = 1, false
 
 	if st and st[1] and (st.max or st.range) then
@@ -87,11 +79,7 @@ hook.Add("HUDPaint", "LAMENT_StaminaBar", function()
 		end
 		-- never run too far ahead of the last real value
 		-- keep the guess near the real value, but drift back softly instead of clamping hard
-<<<<<<< HEAD
 		local lo, hi = math.max(raw - 0.15, 0), math.min(raw + 0.15, 1)
-=======
-		local lo, hi = math.max(raw - 0.06, 0), math.min(raw + 0.06, 1)
->>>>>>> ac58ccb8ce6870fd5d639be224dab681f10c4250
 		if predicted < lo then predicted = Lerp(math.min(FrameTime() * 6, 1), predicted, lo)
 		elseif predicted > hi then predicted = Lerp(math.min(FrameTime() * 6, 1), predicted, hi) end
 		if raw >= 0.999 then predicted = math.max(predicted, raw) end

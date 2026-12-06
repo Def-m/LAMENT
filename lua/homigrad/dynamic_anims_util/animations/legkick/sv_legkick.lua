@@ -191,22 +191,13 @@ end
 -- Kick variants
 --   normal kick   : standing / walking (unchanged)
 --   running kick  : while sprinting - same kick but faster, you slide a little going into it;
-<<<<<<< HEAD
 --                   a miss ragdolls you instantly, a hit keeps you on your feet
-=======
---                   a miss ragdolls you instantly, a hit can still knock you off balance
->>>>>>> ac58ccb8ce6870fd5d639be224dab681f10c4250
 --   dropkick      : while in the air - kick feet first with the momentum you already have,
 --                   you ragdoll as soon as the kick lands or misses
 -- ============================================================
 local RUNNING_KICK_SPEED_MUL = 0.65      -- animation time multiplier (lower = faster)
 local RUNNING_KICK_SLIDE = 150           -- forward push when starting the kick
 local RUNNING_KICK_MIN_SPEED = 140       -- horizontal speed needed to count as running
-<<<<<<< HEAD
-=======
-local RUNNING_KICK_FALL_CHANCE = 0.25    -- chance to fall over after a running kick that lands (a miss always ragdolls)
-local RUNNING_KICK_FALL_TIRED_ADD = 0.25 -- extra chance at zero stamina (scales with tiredness)
->>>>>>> ac58ccb8ce6870fd5d639be224dab681f10c4250
 local RUNNING_KICK_DAMAGE_MUL = 1.25     -- running kick hits a bit harder
 local RUNNING_KICK_FORCE_MUL = 1.3       -- and shoves a bit further
 
@@ -571,19 +562,10 @@ function PLAYER:LegAttack()
                 isCurbstomp = isCurbstomp,
             })
 
-<<<<<<< HEAD
             -- running kick: a miss ragdolls you instantly, a hit never knocks you over
             if running and not landed then
                 do
                     timer.Simple(0, function()
-=======
-            -- running kick: a miss ragdolls you instantly, a hit can still knock you off balance
-            if running then
-                local tired = 1 - math.Clamp(org.stamina[1] / org.stamina.max, 0, 1)
-                local chance = RUNNING_KICK_FALL_CHANCE + tired * RUNNING_KICK_FALL_TIRED_ADD
-                if not landed or math.Rand(0, 1) <= chance then
-                    timer.Simple(landed and 0.12 or 0, function()
->>>>>>> ac58ccb8ce6870fd5d639be224dab681f10c4250
                         if IsValid(self) and self:Alive() and not hg.GetCurrentCharacter(self):IsRagdoll() then
                             self:PlayCustomAnims("")
                             hg.Fake(self)
