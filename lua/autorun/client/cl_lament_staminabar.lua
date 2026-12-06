@@ -48,16 +48,24 @@ end
 
 hook.Add("HUDPaint", "LAMENT_StaminaBar", function()
 	local ply = LocalPlayer()
-	-- the newest copy from the server lives in new_organism; ply.organism is only replaced
-	-- on a forced send, so on a dedicated server it stays stuck at the spawn value (full).
-	-- (on a listen server the host shares the server's live table, which is why it worked there)
-	local org = IsValid(ply) and ply:Alive() and (ply.new_organism or ply.organism)
-	local st = org and org.stamina
+	-- stamina comes from the server as its own networked value (sv_lament_staminabar.lua), which
+	-- works on dedicated servers; the organism table is only a fallback if that isn't there yet
+	local raw
+	if IsValid(ply) and ply:Alive() then
+		local synced = ply:GetNW2Float("lament_stamina", -1)
+		if synced >= 0 then
+			raw = math.Clamp(synced, 0, 1)
+		else
+			local org = ply.new_organism or ply.organism
+			local st = org and org.stamina
+			if st and st[1] and (st.max or st.range) then
+				raw = math.Clamp(st[1] / math.max(st.max or st.range, 1), 0, 1)
+			end
+		end
+	end
 	local frac, visible = 1, false
 
-	if st and st[1] and (st.max or st.range) then
-		local max = math.max(st.max or st.range, 1)
-		local raw = math.Clamp(st[1] / max, 0, 1)
+	if raw then
 		local now = CurTime()
 
 		if lastRaw == nil then
